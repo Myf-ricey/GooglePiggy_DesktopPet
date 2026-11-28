@@ -5,7 +5,7 @@
 | 平台 | 最新版本 | 下载与说明 |
 | --- | --- | --- |
 | Windows 10/11 x64 | **0.5.11** | [下载 Windows 便携包](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/download/v0.5.11-windows/GooglePiggy-0.5.11-windows-x64.zip) · [安装与使用](README-WINDOWS.md) |
-| macOS 13+ | **0.5.8** | [macOS Release](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v0.5.8-macos) · [macOS 说明](README-MAC.md) |
+| macOS 13+ | **0.6.0** | [macOS Release](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v0.6.0-macos) · [macOS 说明](README-MAC.md) |
 
 ## 小猪会做什么
 
@@ -34,11 +34,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ## macOS
 
-macOS 0.5.8 对齐任务标题和蓝点，支持右键将单条结果标为已读。安装与使用见 [README-MAC.md](README-MAC.md)。
+macOS 0.6.0 新增默认关闭的「物理属性（实验性）」。右键点击猪猪可启用。安装与使用见 [README-MAC.md](README-MAC.md)。
 
 ## 版本规划
 
-同一轮功能更新使用同一目标版本号，允许 Windows / macOS 错峰发布。Windows 当前为 **0.5.11**，macOS 当前为 **0.5.8**，分别使用独立安装包和更新通道。详见 [版本号规则](VERSIONING.md) 和 [Windows 外观交接](releases/appearance-0.5.6/WINDOWS-HANDOFF.md)。
+同一轮功能更新使用同一目标版本号，允许 Windows / macOS 错峰发布。Windows 当前为 **0.5.11**，macOS 当前为 **0.6.0**，分别使用独立安装包和更新通道。详见 [版本号规则](VERSIONING.md) 和 [Windows 外观交接](releases/appearance-0.5.6/WINDOWS-HANDOFF.md)。
 
 ## 开发与验证
 
