@@ -100,7 +100,7 @@ final class PhysicsSettingsPanel: NSObject {
     }
 
     private func makePanel() {
-        let height = 90 + Double(PhysicsSettings.Parameter.allCases.count) * 32
+        let height = 114 + Double(PhysicsSettings.Parameter.allCases.count) * 32
         let frame = NSRect(x: 0, y: 0, width: 448, height: height)
         let panel = NSPanel(contentRect: frame,
                             styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
@@ -132,8 +132,13 @@ final class PhysicsSettingsPanel: NSObject {
             values.append(value)
         }
         let reset = NSButton(title: "恢复默认参数", target: self, action: #selector(reset))
-        reset.frame = NSRect(x: 310, y: 10, width: 120, height: 26)
+        reset.frame = NSRect(x: 310, y: 34, width: 120, height: 26)
         content.addSubview(reset)
+        let hint = NSTextField(labelWithString: "PS：双击来使猪猪支棱起来～")
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 22, y: 12, width: 404, height: 16)
+        content.addSubview(hint)
         panel.center()
         self.panel = panel
     }
