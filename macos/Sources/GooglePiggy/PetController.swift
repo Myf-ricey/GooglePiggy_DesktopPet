@@ -102,6 +102,19 @@ private final class ImageStore {
     }
 }
 
+private final class PetPanel: NSPanel {
+    var usesSpriteScreenBounds = false
+
+    override var canBecomeKey: Bool {
+        (contentView as? PetView)?.allowedTouchTypes.contains(.indirect) == true || super.canBecomeKey
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        // The transparent canvas may cross an edge while the pig itself stays inside.
+        usesSpriteScreenBounds ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
 final class PetView: NSView {
     unowned let controller: PetController
 
@@ -131,18 +144,51 @@ final class PetView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         controller.handleMouseDown(
-            point: convert(event.locationInWindow, from: nil)
+            point: convert(event.locationInWindow, from: nil),
+            cursor: cursorLocation(for: event), timestamp: event.timestamp,
+            fromTouch: event.subtype == .touch, clickCount: event.clickCount
         )
     }
 
     override func mouseDragged(with event: NSEvent) {
-        controller.handleMouseDragged()
+        controller.handleMouseDragged(cursor: cursorLocation(for: event), timestamp: event.timestamp,
+                                      fromTouch: event.subtype == .touch)
     }
 
     override func mouseUp(with event: NSEvent) {
         controller.handleMouseUp(
-            point: convert(event.locationInWindow, from: nil)
+            point: convert(event.locationInWindow, from: nil),
+            cursor: cursorLocation(for: event), timestamp: event.timestamp
         )
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        trackContacts(in: event)
+    }
+
+    override func touchesMoved(with event: NSEvent) {
+        trackContacts(in: event)
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        trackContacts(in: event, ended: true)
+    }
+
+    override func touchesCancelled(with event: NSEvent) {
+        controller.handleTrackpadCancellation(at: event.timestamp)
+    }
+
+    private func trackContacts(in event: NSEvent, ended: Bool = false) {
+        let touching = event.touches(matching: .touching, in: self).filter { $0.type == .indirect }
+        let devices = Dictionary(grouping: touching) { ObjectIdentifier($0.device as AnyObject) }
+        let count = devices.values.map(\.count).max() ?? 0
+        controller.handleTrackpadContacts(count, ended: ended, at: event.timestamp)
+    }
+
+    private func cursorLocation(for event: NSEvent) -> NSPoint {
+        event.cgEvent?.unflippedLocation
+            ?? event.window?.convertPoint(toScreen: event.locationInWindow)
+            ?? NSEvent.mouseLocation
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -196,7 +242,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     private var manifest: AnimationManifest?
     private var imageStore: ImageStore?
     private var resourceURL: URL?
-    private var window: NSPanel?
+    private var window: PetPanel?
     private var petView: PetView?
     private var tailWindow: NSPanel?
     private var tailView: TailView?
@@ -205,6 +251,34 @@ final class PetController: NSObject, NSApplicationDelegate {
     private var edgeMotionTimer: Timer?
     private var isQuitting = false
     private let startupEdgePreview: DesktopEdge?
+    private let physicsSettings = PhysicsSettings()
+    private lazy var physicsPanel: PhysicsSettingsPanel = {
+        let panel = PhysicsSettingsPanel(settings: physicsSettings)
+        panel.onChange = { [weak self] in self?.applyPhysicsSettings() }
+        return panel
+    }()
+    private var physicsShapes: [String: PetCollisionShape] = [:]
+    private var physicsCanvas = NSRect.zero
+    private var physicsBody: PetRigidBody?
+    private var physicsPose = ""
+    private var physicsScreen: NSScreen?
+    private var physicsArena = NSRect.zero
+    private var physicsTimer: Timer?
+    private var physicsTime = 0.0
+    private var physicsAccumulator = 0.0
+    private var physicsTarget: PhysicsVector?
+    private var physicsPointerMotion = PetPointerMotion()
+    private var physicsTrackpadDrag = PetTrackpadDrag()
+    private lazy var trackpadContacts = PetTrackpadContacts()
+    private var contactObservation: PetTrackpadContacts.Observation?
+    private var trackpadContactGrab: Double?
+    private var physicsImpact: (hit: PetPhysicsImpact, started: Double)?
+    private var physicsSuspendedForDialog = false
+    private var physicsMenuOpen = false
+
+    private var physicsEnabled: Bool { physicsTimer != nil }
+    private var physicsShape: PetCollisionShape? { physicsShapes[physicsPose] }
+    private var isPhysicsTestCopy: Bool { Bundle.main.object(forInfoDictionaryKey: "GooglePiggyPhysicsTestCopy") as? Bool == true }
 
     private var leisure = LeisureRoutine()
     private var leisureTaskTurns: [String: String] = [:]
@@ -248,6 +322,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         // Reserve the largest dialog, including shadow, so no scale clips text.
         let canvas = NSRect(x: 0, y: 0, width: 640, height: 640)
             .union(dialogBounds(NSRect(x: 218, y: -12, width: 384, height: 442)))
+            .union(physicsEnabled ? physicsCanvas : .null)
         let scale = appearance.petScale
         window.setContentSize(NSSize(width: canvas.width * scale, height: canvas.height * scale))
         petView.frame = NSRect(origin: .zero, size: window.frame.size)
@@ -257,6 +332,14 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         familySelector.configure(scale: appearance.taskScale, color: appearance.taskColor,
                                  opacity: appearance.number("taskOpacity", fallback: 0.9), textColor: appearance.taskTextColor)
+        if let shape = physicsShape, let updatedCenter = physicsScreenPoint(shape.pivot) {
+            physicsBody?.center = updatedCenter
+            physicsBody?.cancelUprightHop()
+            physicsBody?.grab = nil
+            physicsTarget = nil
+            stopTrackpadObservation()
+            physicsBody?.wake()
+        }
         refreshFamilyState(force: true); renderCurrent(); keepUpdateVisible()
         appearancePreview.refresh()
         positionAppearancePreview()
@@ -287,6 +370,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     private let updateChecker = UpdateChecker()
     private let updateInstaller = UpdateInstaller()
     private var updateNotice: UpdateNotice?
+    private var pendingExperimentalPhysicsTip = false
     private var updateMouseDown = false
     private var visibleUpdateNotice: UpdateNotice? { permissionRequest == nil ? updateNotice : nil }
     private var permissionRequest: [String: Any]?
@@ -302,6 +386,9 @@ final class PetController: NSObject, NSApplicationDelegate {
     private var dragStartWindowOrigin: NSPoint?
     private var dragPrevious: VisualSnapshot?
     private var dragCanPlayFlat = false
+    private var dragCanHopUpright = false
+    private var dragClickCount = 1
+    private var pendingPetClick: Timer?
 
     private var hiddenWorkTokens = Set<String>()
     private var hiddenTaskFamily: String?
@@ -385,7 +472,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private var canHideAtDesktopEdge: Bool {
-        canEnterEdgeHide(mode: mode, bridgeStatus: bridgeStatus, hasPermissionRequest: permissionRequest != nil || updateNotice != nil, hasTransientAnimation: transientKey != nil) && edgePlacement == nil && edgeTransition == nil
+        !physicsEnabled && canEnterEdgeHide(mode: mode, bridgeStatus: bridgeStatus, hasPermissionRequest: permissionRequest != nil || updateNotice != nil, hasTransientAnimation: transientKey != nil) && edgePlacement == nil && edgeTransition == nil
     }
 
     private var currentWorkTokens: Set<String> {
@@ -448,8 +535,12 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         do {
             try loadResources()
+            pendingExperimentalPhysicsTip = ExperimentalPhysicsUpgradeTip.prepare(
+                previousHeartbeat: readJSONDictionary(heartbeatURL()),
+                appName: appDisplayName, currentVersion: UpdateChecker.currentVersion)
             restartLeisureClock()
             createWindow()
+            applyPhysicsSettings()
             updateInstaller.canRelaunch = { [weak self] in
                 guard let self else { return false }
                 return !self.loadingFamilyHistory && self.permissionRequest == nil && !self.dragging
@@ -506,7 +597,7 @@ final class PetController: NSObject, NSApplicationDelegate {
                 let state = CommandLine.arguments[preview+1]
                 let result: UpdateResult = state == "current" ? .current : state == "error" ? .failed : .available(PiggyRelease(version: "0.5.0", notes: "• 新增启动检查与手动检查更新\n• 发光小灯泡，及时告诉你新版消息\n• 优化猪猪的互动体验", url: URL(string: "https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases")!))
                 presentUpdate(result)
-            } else { checkForUpdates(manual: false) }
+            } else if !isPhysicsTestCopy { checkForUpdates(manual: false) }
         } catch {
             presentStartupError(error)
             NSApp.terminate(nil)
@@ -599,6 +690,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         resourceURL = resources
         manifest = decoded
         imageStore = ImageStore(resourceURL: resources)
+        loadPhysicsShapes(from: resources, manifest: decoded)
     }
 
     private func createWindow() {
@@ -608,7 +700,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             x: visibleFrame.maxX - windowSize - 36,
             y: visibleFrame.minY + 36
         )
-        let panel = NSPanel(
+        let panel = PetPanel(
             contentRect: NSRect(
                 origin: origin,
                 size: NSSize(width: windowSize, height: windowSize)
@@ -723,6 +815,17 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func currentPetLocalBounds() -> NSRect {
+        let bounds = currentUnrotatedPetBounds()
+        guard let transform = physicsDrawTransform() else { return bounds }
+        let corners = [
+            NSPoint(x: bounds.minX, y: bounds.minY), NSPoint(x: bounds.minX, y: bounds.maxY),
+            NSPoint(x: bounds.maxX, y: bounds.minY), NSPoint(x: bounds.maxX, y: bounds.maxY),
+        ].map { transform.transform($0) }
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        return NSRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+    }
+
+    private func currentUnrotatedPetBounds() -> NSRect {
         guard
             let values = currentFrameRecord()?.visible_bounds,
             values.count == 4,
@@ -740,8 +843,8 @@ final class PetController: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func currentContentLocalBounds() -> NSRect {
-        var result = currentPetLocalBounds()
+    private func currentContentLocalBounds(petBounds: NSRect? = nil) -> NSRect {
+        var result = petBounds ?? currentPetLocalBounds()
         if let notice = visibleUpdateNotice {
             result = result.union(dialogBounds(notice.dialogBounds))
             if let decoration = notice.petDecorationBounds { result = result.union(decoration) }
@@ -1250,6 +1353,14 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func renderCurrent() {
+        if pendingExperimentalPhysicsTip && !loadingFamilyHistory && updateNotice == nil
+            && permissionRequest == nil && !mouseDown && edgePlacement == nil && edgeTransition == nil {
+            pendingExperimentalPhysicsTip = false
+            ExperimentalPhysicsUpgradeTip.markPresented()
+            updateNotice = .experimentalPhysicsTip()
+            interruptLeisure()
+            familySelector.panel.orderOut(nil)
+        }
         keepUpdateVisible()
         positionAppearancePreview()
         petView?.needsDisplay = true
@@ -1511,6 +1622,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         _ = currentFrameRecord()
         var heartbeat: [String: Any] = [
             "app": appDisplayName,
+            "app_version": UpdateChecker.currentVersion,
             "pid": ProcessInfo.processInfo.processIdentifier,
             "updated_at": utcTimestamp(),
             "status_path": defaultStatusURL().path,
@@ -1542,6 +1654,32 @@ final class PetController: NSObject, NSApplicationDelegate {
             ]
             heartbeat["window_visible"] = window.isVisible
         }
+        heartbeat["physics_enabled"] = physicsEnabled
+        if isPhysicsTestCopy, let trace = physicsTrackpadDrag.latestRelease, let source = trace.releaseSource {
+            var timing: [String: Any] = [
+                "release": source.rawValue,
+                "max_fingers": trace.maxFingers,
+                "touch_generated_mouse_event": trace.touchGeneratedMouseEvent,
+            ]
+            if let lastMove = trace.lastMouseDrag { timing["last_mouse_drag"] = lastMove }
+            if let lift = trace.touchEnded { timing["touches_ended"] = lift }
+            if let lift = trace.hardwareLift { timing["trackpad_lift"] = lift }
+            if let observation = contactObservation {
+                timing["trackpad_frames"] = observation.frames
+                timing["trackpad_max_fingers"] = observation.maxFingers
+            }
+            timing["appkit_touches_cancelled"] = trace.cancelled
+            if let up = trace.mouseUp { timing["mouse_up"] = up }
+            if let lift = trace.hardwareLift ?? trace.touchEnded, let up = trace.mouseUp {
+                timing["mouse_up_after_touch_ms"] = (up - lift) * 1000
+            }
+            heartbeat["physics_drag_timing"] = timing
+        }
+        if let body = physicsBody {
+            heartbeat["physics_angle"] = body.angle
+            heartbeat["physics_center"] = [body.center.x, body.center.y]
+            heartbeat["physics_asleep"] = body.asleep
+        }
         if let placement = edgePlacement {
             heartbeat["presentation"] = edgeTransition == .hiding
                 ? "hiding"
@@ -1569,6 +1707,9 @@ final class PetController: NSObject, NSApplicationDelegate {
             return
         }
         NSGraphicsContext.saveGraphicsState()
+        physicsSquashTransform()?.concat()
+        physicsDrawTransform()?.concat()
+        NSGraphicsContext.saveGraphicsState()
         if currentKey == "left", nudgeFacesRight {
             let transform = NSAffineTransform()
             transform.translateX(by: 820, yBy: 0)
@@ -1588,8 +1729,14 @@ final class PetController: NSObject, NSApplicationDelegate {
         if currentKey == "jump", successEffectStarted != nil {
             drawSuccessEffects()
         }
+        NSGraphicsContext.restoreGraphicsState()
         drawFamilyChildren()
-        visibleUpdateNotice?.drawPetDecoration()
+        if let notice = visibleUpdateNotice {
+            NSGraphicsContext.saveGraphicsState()
+            physicsDrawTransform()?.concat()
+            notice.drawPetDecoration()
+            NSGraphicsContext.restoreGraphicsState()
+        }
         NSGraphicsContext.saveGraphicsState()
         dialogTransform.concat()
         if permissionRequest != nil {
@@ -1905,7 +2052,12 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func handleMouseDown(point: NSPoint) {
+    func handleMouseDown(point: NSPoint, cursor eventCursor: NSPoint? = nil,
+                         timestamp: Double = ProcessInfo.processInfo.systemUptime,
+                         fromTouch: Bool = false, clickCount: Int = 1) {
+        pendingPetClick?.invalidate()
+        pendingPetClick = nil
+        dragCanHopUpright = false
         let dialogPoint = dialogPoint(point)
         if let notice = visibleUpdateNotice, notice.dialogBounds.contains(dialogPoint) {
             updateMouseDown = true
@@ -1937,9 +2089,25 @@ final class PetController: NSObject, NSApplicationDelegate {
         guard let window else {
             return
         }
+        var cursor = NSEvent.mouseLocation
+        if physicsEnabled {
+            if let eventCursor {
+                cursor = eventCursor
+            } else if let clicked = physicsScreenPoint(PhysicsVector(point.x, point.y)) {
+                cursor = NSPoint(x: clicked.x, y: clicked.y)
+            }
+            guard beginPhysicsGrab(at: cursor, timestamp: timestamp) else { return }
+            physicsTrackpadDrag.begin(at: timestamp, fromTouch: fromTouch)
+            // AppKit delivers indirect touches to a key window. This panel stays nonactivating.
+            if fromTouch {
+                observeTrackpadLift(for: timestamp)
+                if !window.isKeyWindow { window.makeKey() }
+            }
+        }
         mouseDown = true
         dragging = false
-        dragStartCursor = NSEvent.mouseLocation
+        dragClickCount = clickCount
+        dragStartCursor = cursor
         nudgeLastCursor = dragStartCursor
         dragStartWindowOrigin = window.frame.origin
         dragPrevious = VisualSnapshot(
@@ -1964,7 +2132,8 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func handleMouseDragged() {
+    func handleMouseDragged(cursor eventCursor: NSPoint? = nil,
+                            timestamp: Double = ProcessInfo.processInfo.systemUptime, fromTouch: Bool = false) {
         if updateMouseDown { return }
         if permissionButtonDown != nil {
             renderCurrent()
@@ -1981,8 +2150,16 @@ final class PetController: NSObject, NSApplicationDelegate {
         else {
             return
         }
-        let cursor = NSEvent.mouseLocation
-        updateNudgeDirection(cursor)
+        let cursor = physicsEnabled ? eventCursor ?? NSEvent.mouseLocation : NSEvent.mouseLocation
+        if physicsEnabled, physicsBody?.grab != nil {
+            let target = PhysicsVector(cursor.x, cursor.y)
+            physicsTarget = target
+            physicsPointerMotion.record(target, at: timestamp)
+            physicsTrackpadDrag.moved(at: timestamp, fromTouch: fromTouch)
+            if fromTouch { observeTrackpadLift(for: timestamp) }
+        } else if !physicsEnabled {
+            updateNudgeDirection(cursor)
+        }
         let deltaX = cursor.x - startCursor.x
         let deltaY = cursor.y - startCursor.y
         if !dragging {
@@ -1993,6 +2170,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             }
             dragAnimationStarted = ProcessInfo.processInfo.systemUptime
             dragging = true
+            physicsBody?.wake()
             if leisure.phase != .awake {
                 // Dragging during the sleep-entry gesture only defers it;
                 // it is not a new task and must not draw another idle interval.
@@ -2000,8 +2178,9 @@ final class PetController: NSObject, NSApplicationDelegate {
                 dragPrevious = VisualSnapshot(transientKey: nil, transientOnce: false, frameIndex: 0, successEffectStarted: nil)
             }
             successEffectStarted = nil
-            switchVisual("left")
+            if !physicsEnabled { switchVisual("left") }
         }
+        if physicsEnabled { return }
         window.setFrameOrigin(
             NSPoint(x: startOrigin.x + deltaX, y: startOrigin.y + deltaY)
         )
@@ -2011,7 +2190,43 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func handleMouseUp(point: NSPoint) {
+    private func observeTrackpadLift(for timestamp: Double) {
+        guard trackpadContactGrab == nil else { return }
+        trackpadContactGrab = timestamp
+        _ = trackpadContacts?.start { [weak self] time in
+            guard let self, self.trackpadContactGrab == timestamp else { return }
+            self.handleHardwareTrackpadLift(at: time)
+        }
+    }
+
+    func handleHardwareTrackpadLift(at timestamp: Double) {
+        guard physicsEnabled, mouseDown, dragging, physicsBody?.grab != nil,
+              physicsTrackpadDrag.hardwareLift(at: timestamp) else { return }
+        finishPetDrag(cursor: nil, timestamp: timestamp, source: .trackpadContacts)
+    }
+
+    private func stopTrackpadObservation() {
+        if trackpadContactGrab != nil {
+            contactObservation = trackpadContacts?.stop()
+            trackpadContactGrab = nil
+        }
+    }
+
+    func handleTrackpadContacts(_ count: Int, ended: Bool, at timestamp: Double) {
+        guard physicsEnabled else { return }
+        let lifted = physicsTrackpadDrag.contacts(count, ended: ended, at: timestamp)
+        if lifted, mouseDown, dragging, physicsBody?.grab != nil {
+            finishPetDrag(cursor: nil, timestamp: timestamp, source: .touchEnded)
+        }
+    }
+
+    func handleTrackpadCancellation(at timestamp: Double) {
+        if physicsEnabled { physicsTrackpadDrag.cancelContacts(at: timestamp) }
+    }
+
+    func handleMouseUp(point: NSPoint, cursor: NSPoint? = nil,
+                       timestamp: Double = ProcessInfo.processInfo.systemUptime) {
+        if physicsEnabled && physicsTrackpadDrag.receivedMouseUp(at: timestamp) { return }
         let dialogPoint = dialogPoint(point)
         if updateMouseDown {
             updateMouseDown = false
@@ -2038,15 +2253,43 @@ final class PetController: NSObject, NSApplicationDelegate {
         guard mouseDown else {
             return
         }
+        finishPetDrag(cursor: cursor, timestamp: timestamp, source: .mouseUp)
+    }
+
+    private func finishPetDrag(cursor: NSPoint?, timestamp: Double, source: PetTrackpadDrag.ReleaseSource) {
+        if physicsEnabled, let shape = physicsShape {
+            if let cursor {
+                if !dragging, let start = dragStartCursor,
+                   max(abs(cursor.x - start.x), abs(cursor.y - start.y)) >= dragThreshold {
+                    // An extremely short gesture can arrive as down/up without a drag event.
+                    handleMouseDragged(cursor: cursor, timestamp: timestamp)
+                } else {
+                    physicsPointerMotion.record(PhysicsVector(cursor.x, cursor.y), at: timestamp)
+                }
+            }
+            if !dragging, physicsBody?.asleep == true {
+                physicsBody?.grab = nil
+            } else {
+                physicsBody?.release(at: dragging ? physicsPointerMotion.velocity(at: timestamp) : .zero,
+                                     shape: shape, scale: appearance.petScale)
+            }
+            if dragging { physicsTrackpadDrag.released(source) }
+        }
+        stopTrackpadObservation()
+        physicsTarget = nil
+        physicsPointerMotion = PetPointerMotion()
         let wasDragging = dragging
         let previous = dragPrevious
         let canPlayFlat = dragCanPlayFlat
+        let canHop = dragCanHopUpright
+        let clickCount = dragClickCount
         mouseDown = false
         dragging = false
         dragStartCursor = nil
         dragStartWindowOrigin = nil
         dragPrevious = nil
         dragCanPlayFlat = false
+        dragCanHopUpright = false
         if wasDragging, let previous {
             transientKey = previous.transientKey
             transientOnce = previous.transientOnce
@@ -2059,7 +2302,43 @@ final class PetController: NSObject, NSApplicationDelegate {
             // Keep the original deadline while dragging; release immediately
             // starts a due sleep entry unless higher-priority work still owns it.
             updateLeisure()
-        } else if mode == "responsive", leisure.phase == .entering || leisure.phase == .sleeping {
+        } else if canHop, clickCount == 2, startUprightHop() {
+            return
+        } else if canHop, clickCount == 1 {
+            let timer = Timer(timeInterval: NSEvent.doubleClickInterval, repeats: false) { [weak self] _ in
+                self?.pendingPetClick = nil
+                self?.performPetClick(canPlayFlat: canPlayFlat)
+            }
+            pendingPetClick = timer
+            RunLoop.main.add(timer, forMode: .common)
+        } else {
+            performPetClick(canPlayFlat: canPlayFlat)
+        }
+    }
+
+    private func startUprightHop() -> Bool {
+        guard let shape = physicsShape, !physicsArena.isEmpty,
+              var body = physicsBody else { return false }
+        physicsImpact = nil
+        let protectedHeight: ClosedRange<Double>?
+        if (permissionRequest != nil || visibleUpdateNotice != nil),
+           let screen = physicsScreen, let pivot = physicsScreenPoint(shape.pivot),
+           let frame = screenBounds(for: currentContentLocalBounds(petBounds: currentUnrotatedPetBounds())) {
+            let safe = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+            let lower = pivot.y + safe.minY - frame.minY
+            let upper = pivot.y + safe.maxY - frame.maxY
+            protectedHeight = lower...max(lower, upper)
+        } else {
+            protectedHeight = nil
+        }
+        body.startUprightHop(shape: shape, scale: appearance.petScale, arena: physicsArena,
+                             gravity: physicsSettings.parameters.gravity, protectedHeight: protectedHeight)
+        physicsBody = body
+        return true
+    }
+
+    private func performPetClick(canPlayFlat: Bool) {
+        if mode == "responsive", leisure.phase == .entering || leisure.phase == .sleeping {
             sleepClick()
         } else if canPlayFlat && !activityRequiresVisiblePet && permissionRequest == nil {
             switchVisual("flat", once: true)
@@ -2093,7 +2372,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     @objc private func manualUpdateCheck(_ sender: NSMenuItem) { checkForUpdates(manual: true) }
 
     private func checkForUpdates(manual: Bool) {
-        guard !updateInstaller.busy else { return }
+        guard !isPhysicsTestCopy, !updateInstaller.busy else { return }
         updateChecker.check(manual: manual) { [weak self] result, requested in
             guard let self else { return }
             if case .available = result { self.presentUpdate(result) }
@@ -2112,15 +2391,16 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private func keepUpdateVisible() {
         guard (visibleUpdateNotice != nil || permissionRequest != nil), edgePlacement == nil, edgeTransition == nil, !dragging,
+              physicsBody?.isHoppingUpright != true,
               let window, let frame = screenBounds(for: currentContentLocalBounds()),
-              let screen = window.screen ?? NSScreen.main else { return }
+              let screen = physicsScreen ?? window.screen ?? NSScreen.main else { return }
         let safe = screen.visibleFrame.insetBy(dx: 12, dy: 12)
         let dx = frame.minX < safe.minX ? safe.minX-frame.minX : frame.maxX > safe.maxX ? safe.maxX-frame.maxX : 0
         let dy = frame.minY < safe.minY ? safe.minY-frame.minY : frame.maxY > safe.maxY ? safe.maxY-frame.maxY : 0
         if dx != 0 || dy != 0 { window.setFrameOrigin(NSPoint(x: window.frame.minX+dx, y: window.frame.minY+dy)) }
     }
 
-    func showContextMenu(at point: NSPoint, in view: NSView) {
+    private func makeContextMenu() -> NSMenu {
         let menu = NSMenu(title: appDisplayName)
         menu.autoenablesItems = false
         let entries: [(String, String)] = [
@@ -2143,13 +2423,17 @@ final class PetController: NSObject, NSApplicationDelegate {
         let appearanceItem = NSMenuItem(title: "外观…", action: #selector(showAppearance(_:)), keyEquivalent: "")
         appearanceItem.target = self
         menu.addItem(appearanceItem)
+        let physics = NSMenuItem(title: "物理属性（实验性）", action: #selector(showPhysicsSettings(_:)), keyEquivalent: "")
+        physics.target = self
+        physics.isEnabled = !physicsShapes.isEmpty
+        menu.addItem(physics)
         let autostart = NSMenuItem(
             title: isAutostartEnabled() ? "关闭开机自启动" : "开启开机自启动",
             action: #selector(toggleAutostart(_:)),
             keyEquivalent: ""
         )
         autostart.target = self
-        menu.addItem(autostart)
+        if !isPhysicsTestCopy { menu.addItem(autostart) }
         let hookHelp = NSMenuItem(
             title: "Codex Hook 首次授权说明…",
             action: #selector(showCodexHookHelp(_:)),
@@ -2161,7 +2445,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         let update = NSMenuItem(title: updateChecker.checking ? "正在检查更新…" : "检查更新…", action: #selector(manualUpdateCheck(_:)), keyEquivalent: "")
         update.target = self
         update.isEnabled = !updateInstaller.busy
-        menu.addItem(update)
+        if !isPhysicsTestCopy { menu.addItem(update) }
         menu.addItem(.separator())
         let quit = NSMenuItem(
             title: "退出猪猪桌宠",
@@ -2170,7 +2454,14 @@ final class PetController: NSObject, NSApplicationDelegate {
         )
         quit.target = self
         menu.addItem(quit)
-        menu.popUp(positioning: nil, at: point, in: view)
+        return menu
+    }
+
+    func showContextMenu(at point: NSPoint, in view: NSView) {
+        physicsBody?.cancelUprightHop()
+        physicsMenuOpen = true
+        makeContextMenu().popUp(positioning: nil, at: point, in: view)
+        physicsMenuOpen = false
         restorePetWindowAfterMenuDismissal()
     }
 
@@ -2189,6 +2480,239 @@ final class PetController: NSObject, NSApplicationDelegate {
         renderCurrent()
         scheduleCurrent()
         writeHeartbeat(force: true)
+    }
+
+    private func loadPhysicsShapes(from resources: URL, manifest: AnimationManifest) {
+        let file = resources.appendingPathComponent("physics-shapes.json")
+        guard let data = try? Data(contentsOf: file),
+              let outlines = try? JSONDecoder().decode([String: PetCollisionOutline].self, from: data) else { return }
+        for (pose, outline) in outlines {
+            physicsShapes[pose] = PetCollisionShape(outline: outline)
+        }
+        if let crouched = outlines["crouched"] {
+            physicsShapes["crouchedRight"] = PetCollisionShape(outline: crouched, mirrored: true)
+        }
+        guard let upright = physicsShapes["upright"] else {
+            physicsShapes.removeAll()
+            return
+        }
+
+        // Reserve room for rotating opaque pixels, including animated props.
+        let bounds = manifest.animations.values.flatMap(\.frames).compactMap(\.visible_bounds)
+        let spread = bounds.filter { $0.count == 4 && $0[2] > $0[0] && $0[3] > $0[1] }.map { bounds in
+            let dx = max(abs(Double(bounds[0]) - upright.pivot.x), abs(Double(bounds[2]) - upright.pivot.x))
+            let dy = max(abs(Double(bounds[1]) - upright.pivot.y), abs(Double(bounds[3]) - upright.pivot.y))
+            return hypot(dx, dy)
+        }.max() ?? upright.radius
+        let pivotShift = physicsShapes.values.map {
+            hypot($0.pivot.x - upright.pivot.x, $0.pivot.y - upright.pivot.y)
+        }.max() ?? 0
+        let radius = ceil(spread + 2 * pivotShift)
+        physicsCanvas = NSRect(x: upright.pivot.x - radius, y: upright.pivot.y - radius,
+                               width: 2 * radius, height: 2 * radius)
+    }
+
+    @objc private func showPhysicsSettings(_ sender: NSMenuItem) {
+        physicsPanel.show()
+    }
+
+    private func applyPhysicsSettings() {
+        let enabled = physicsSettings.enabled && !physicsShapes.isEmpty
+        guard enabled != physicsEnabled else {
+            physicsBody?.wake()
+            return
+        }
+        pendingPetClick?.invalidate()
+        pendingPetClick = nil
+        window?.usesSpriteScreenBounds = enabled
+        petView?.allowedTouchTypes = enabled ? [.indirect] : []
+        petView?.wantsRestingTouches = enabled
+        window?.level = enabled ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1) : .floating
+        physicsTarget = nil
+        physicsPointerMotion = PetPointerMotion()
+        stopTrackpadObservation()
+        physicsTrackpadDrag = PetTrackpadDrag()
+        contactObservation = nil
+        physicsImpact = nil
+        physicsBody = nil
+        physicsPose = ""
+        physicsScreen = nil
+        physicsArena = .zero
+        physicsSuspendedForDialog = false
+        if enabled {
+            if edgePlacement != nil { handleTailClick() }
+            physicsTime = ProcessInfo.processInfo.systemUptime
+            physicsAccumulator = 0
+            let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+                self?.advancePhysics()
+            }
+            physicsTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        } else {
+            physicsTimer?.invalidate()
+            physicsTimer = nil
+        }
+        applyAppearance()
+        advancePhysics()
+        writeHeartbeat(force: true)
+    }
+
+    private func physicsDrawTransform() -> NSAffineTransform? {
+        guard let body = physicsBody, body.angle != 0, let pivot = physicsShape?.pivot else { return nil }
+        let transform = NSAffineTransform()
+        transform.translateX(by: pivot.x, yBy: pivot.y)
+        transform.rotate(byRadians: -body.angle)
+        transform.translateX(by: -pivot.x, yBy: -pivot.y)
+        return transform
+    }
+
+    private func physicsSquashTransform() -> NSAffineTransform? {
+        guard let impact = physicsImpact, let pivot = physicsShape?.pivot else { return nil }
+        let compression = impact.hit.compression(at: ProcessInfo.processInfo.systemUptime - impact.started)
+        guard compression > 0 else { return nil }
+        let scale = Double(appearance.petScale)
+        let anchor = pivot + PhysicsVector(impact.hit.arm.x, -impact.hit.arm.y) / scale
+        let axis = atan2(-impact.hit.normal.y, impact.hit.normal.x)
+        let transform = NSAffineTransform()
+        transform.translateX(by: anchor.x, yBy: anchor.y)
+        transform.rotate(byRadians: axis)
+        transform.scaleX(by: 1 - compression, yBy: 1 + compression * 0.52)
+        transform.rotate(byRadians: -axis)
+        transform.translateX(by: -anchor.x, yBy: -anchor.y)
+        return transform
+    }
+
+    private func physicsScreenPoint(_ pivot: PhysicsVector) -> PhysicsVector? {
+        guard let origin = screenBounds(for: NSRect(x: pivot.x, y: pivot.y, width: 0, height: 0))?.origin else { return nil }
+        return PhysicsVector(origin.x, origin.y)
+    }
+
+    private func updatedPhysicsPose() -> String {
+        let height = currentUnrotatedPetBounds().height
+        switch currentKey {
+        case "left": return nudgeFacesRight ? "crouchedRight" : "crouched"
+        case "flat": return height < (physicsPose == "flat" ? 130 : 126) ? "flat" : "upright"
+        case "sleep_entry": return height < 122 ? "lyingDown" : "upright"
+        case "sleep_body": return "asleep"
+        default: return "upright"
+        }
+    }
+
+    @discardableResult
+    private func updatePhysicsShape(scale: Double) -> Bool {
+        let pose = updatedPhysicsPose()
+        guard pose != physicsPose,
+              let shape = physicsShapes[pose] ?? physicsShapes["upright"],
+              let pivot = physicsScreenPoint(shape.pivot) else { return false }
+        let nextPose = physicsShapes[pose] == nil ? "upright" : pose
+        if var body = physicsBody, let previous = physicsShape {
+            // Keep the rendered pose anchored when an animation changes the center of mass.
+            let logical = shape.pivot - previous.pivot
+            let local = PhysicsVector(logical.x, -logical.y) * scale
+            body.movePivot(by: physicsRotated(local, by: body.angle))
+            if let grab = body.grab { body.grab = grab - local }
+            if body.isStandingUpright {
+                if permissionRequest == nil, visibleUpdateNotice == nil, !physicsArena.isEmpty {
+                    body.standOnFloor(shape: shape, scale: scale, arena: physicsArena)
+                }
+            } else if !body.isHoppingUpright {
+                body.wake()
+            }
+            physicsBody = body
+        } else {
+            physicsBody = PetRigidBody(center: pivot)
+        }
+        physicsPose = nextPose
+        return true
+    }
+
+    private func beginPhysicsGrab(at cursor: NSPoint, timestamp: Double) -> Bool {
+        let scale = Double(appearance.petScale)
+        updatePhysicsShape(scale: scale)
+        guard var body = physicsBody, let shape = physicsShape else { return false }
+        if physicsSuspendedForDialog, let visibleCenter = physicsScreenPoint(shape.pivot) { body.center = visibleCenter }
+        let target = PhysicsVector(cursor.x, cursor.y)
+        let local = physicsRotated(target - body.center, by: -body.angle)
+        let logical = NSPoint(x: shape.pivot.x + local.x / scale, y: shape.pivot.y - local.y / scale)
+        guard shape.contains(local, scale: scale) || currentUnrotatedPetBounds().contains(logical) else { return false }
+        dragCanHopUpright = body.canHopUpright || (physicsSuspendedForDialog && !body.isHoppingUpright)
+        body.cancelUprightHop()
+        body.grab = local
+        physicsTarget = target
+        physicsPointerMotion = PetPointerMotion()
+        physicsPointerMotion.record(target, at: timestamp)
+        physicsBody = body
+        return true
+    }
+
+    private func advancePhysics() {
+        guard physicsEnabled, edgePlacement == nil, edgeTransition == nil, !physicsMenuOpen,
+              let window, window.isVisible else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = min(0.05, now - physicsTime)
+        physicsTime = now
+        let scale = Double(appearance.petScale)
+        let poseChanged = updatePhysicsShape(scale: scale)
+        guard var body = physicsBody, let shape = physicsShape else { return }
+        if (permissionRequest != nil || visibleUpdateNotice != nil) && physicsTarget == nil && !body.isHoppingUpright {
+            // Actionable bubbles stay within reach while the pointer targets their buttons.
+            if let center = physicsScreenPoint(shape.pivot) { body.center = center }
+            physicsBody = body
+            physicsSuspendedForDialog = true
+            physicsAccumulator = 0
+            return
+        }
+        if physicsSuspendedForDialog {
+            physicsSuspendedForDialog = false
+            body.wake()
+        }
+        if let target = physicsTarget, let underCursor = NSScreen.screens.first(where: {
+            $0.frame.contains(NSPoint(x: target.x, y: target.y))
+        }) {
+            physicsScreen = underCursor
+        } else if !NSScreen.screens.contains(where: { $0 === physicsScreen }) {
+            // The panel itself has transparent margins, so choose from the pig's center first.
+            physicsScreen = NSScreen.screens.first(where: {
+                $0.frame.contains(NSPoint(x: body.center.x, y: body.center.y))
+            }) ?? window.screen ?? NSScreen.main
+        }
+        guard let screen = physicsScreen else { return }
+        // The bottom and sides follow the display, including the space occupied by the Dock.
+        var arena = screen.frame
+        arena.size.height = screen.visibleFrame.maxY - arena.minY
+        if arena != physicsArena {
+            physicsArena = arena
+            body.cancelUprightHop()
+            body.wake()
+        }
+        guard !body.asleep || poseChanged else { return }
+        let previousAngle = body.angle
+        physicsAccumulator += elapsed
+        let targetVelocity = physicsPointerMotion.velocity(at: now)
+        var strongestImpact: PetPhysicsImpact?
+        while physicsAccumulator >= PetRigidBody.timeStep {
+            body.step(shape: shape, scale: scale, arena: arena,
+                      parameters: physicsSettings.parameters, target: physicsTarget,
+                      targetVelocity: targetVelocity)
+            if let impact = body.impact, impact.speed > (strongestImpact?.speed ?? 0) {
+                strongestImpact = impact
+            }
+            physicsAccumulator -= PetRigidBody.timeStep
+        }
+        let hadSquash = physicsImpact != nil
+        if let impact = strongestImpact {
+            physicsImpact = (impact, now)
+        } else if let impact = physicsImpact, impact.hit.compression(at: now - impact.started) == 0 {
+            physicsImpact = nil
+        }
+        physicsBody = body
+        if let drawnCenter = physicsScreenPoint(shape.pivot) {
+            let delta = body.center - drawnCenter
+            if abs(delta.x) > 0.05 || abs(delta.y) > 0.05 {
+                window.setFrameOrigin(NSPoint(x: window.frame.minX + delta.x, y: window.frame.minY + delta.y))
+            }
+        }
+        if previousAngle != body.angle || hadSquash || physicsImpact != nil { petView?.needsDisplay = true }
     }
 
     @objc private func selectMode(_ sender: NSMenuItem) {

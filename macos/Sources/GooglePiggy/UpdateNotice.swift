@@ -18,7 +18,7 @@ final class UpdateChecker {
     private var manualRequested = false
     private let session: URLSession
     init(session: URLSession = .shared) { self.session = session }
-    static let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5.8"
+    static let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0"
     static func version(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard (2...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
@@ -85,9 +85,35 @@ final class UpdateChecker {
     }
 }
 
+enum ExperimentalPhysicsUpgradeTip {
+    private static let introduced = "0.6.0"
+    private static let key = "ExperimentalPhysicsUpgradeTip"
+    static let message = "PS：右键点击猪猪，查看最新实验性功能"
+    static let acknowledgement = "我已知晓"
+
+    static func prepare(previousHeartbeat: [String: Any]?, appName: String,
+                        currentVersion: String, defaults: UserDefaults = .standard) -> Bool {
+        guard UpdateChecker.version(currentVersion) != nil,
+              !UpdateChecker.newer(introduced, than: currentVersion) else { return false }
+        if let status = defaults.string(forKey: key) { return status == "pending" }
+        // Releases before 0.6.0 persist a native heartbeat without an app_version field.
+        let previous = previousHeartbeat?["app_version"] as? String
+        let wasOlder = previous.map { UpdateChecker.newer(introduced, than: $0) } ?? true
+        let upgrading = previousHeartbeat?["app"] as? String == appName
+            && previousHeartbeat?["platform"] as? String == "macOS"
+            && wasOlder
+        defaults.set(upgrading ? "pending" : "complete", forKey: key)
+        return upgrading
+    }
+
+    static func markPresented(defaults: UserDefaults = .standard) {
+        defaults.set("complete", forKey: key)
+    }
+}
+
 // Drawn in the same flipped 640-point canvas as the existing permission bubble.
 final class UpdateNotice {
-    let result: UpdateResult
+    private let result: UpdateResult?
     let current: String
     let started = ProcessInfo.processInfo.systemUptime
     var appearancePreview = false
@@ -97,8 +123,14 @@ final class UpdateNotice {
     var canCancel = false
     var installationError: String?
     init(_ result: UpdateResult, current: String = UpdateChecker.currentVersion) { self.result = result; self.current = current }
-    var release: PiggyRelease? { if case .available(let release) = result { return release }; return nil }
-    var rect: NSRect { NSRect(x: 238, y: release == nil ? 190 : 112, width: 344, height: release == nil ? 146 : 224) }
+    private init() { result = nil; current = UpdateChecker.currentVersion }
+    static func experimentalPhysicsTip() -> UpdateNotice { UpdateNotice() }
+
+    var release: PiggyRelease? { if case .available(let release)? = result { return release }; return nil }
+    var rect: NSRect {
+        if result == nil { return NSRect(x: 238, y: 258, width: 344, height: 146) }
+        return NSRect(x: 238, y: release == nil ? 190 : 112, width: 344, height: release == nil ? 146 : 224)
+    }
     var dialogBounds: NSRect { NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 10) }
     var petDecorationBounds: NSRect? { release == nil ? nil : NSRect(x: 360, y: 332, width: 100, height: 100) }
     var bounds: NSRect { petDecorationBounds.map { dialogBounds.union($0) } ?? dialogBounds }
@@ -137,7 +169,9 @@ final class UpdateNotice {
         let sides = NSBezierPath(); sides.move(to:NSPoint(x:400,y:rect.maxY)); sides.line(to:NSPoint(x:410,y:rect.maxY+10)); sides.line(to:NSPoint(x:420,y:rect.maxY)); sides.lineWidth=2; sides.stroke()
         backgroundContext?.endTransparencyLayer()
         NSGraphicsContext.restoreGraphicsState()
-        text(appearancePreview ? "猪猪桌宠 · 对话框预览" : "猪猪桌宠 · 软件更新", NSRect(x:rect.minX+20,y:rect.minY+16,width:304,height:18),11,.medium,dark ? .white : rose)
+        let heading = appearancePreview ? "猪猪桌宠 · 对话框预览" :
+            (result == nil ? "猪猪桌宠 · 更新完成" : "猪猪桌宠 · 软件更新")
+        text(heading, NSRect(x:rect.minX+20,y:rect.minY+16,width:304,height:18),11,.medium,dark ? .white : rose)
         if let release {
             text(installationError != nil ? "更新未完成" : progressMessage != nil ? "正在更新到 \(release.version)" : "检测到有新版本 \(release.version)",NSRect(x:rect.minX+20,y:rect.minY+43,width:304,height:24),17,.semibold)
             text(installationError ?? progressMessage ?? release.notes,NSRect(x:rect.minX+20,y:rect.minY+78,width:304,height:64),13)
@@ -159,7 +193,9 @@ final class UpdateNotice {
         } else {
             let title: String
             if appearancePreview { title = "这是示例对话，调整外观即可查看效果。" }
-            else if case .current = result { title = "当前已是最新版本啦！" } else { title = "暂时无法检查更新，请稍后重试" }
+            else if result == nil { title = ExperimentalPhysicsUpgradeTip.message }
+            else if case .current? = result { title = "当前已是最新版本啦！" }
+            else { title = "暂时无法检查更新，请稍后重试" }
             text(title,NSRect(x:rect.minX+20,y:rect.minY+47,width:304,height:25),release == nil && title.count > 16 ? 15 : 17,.semibold)
         }
         for (action,box) in buttons {
@@ -167,7 +203,8 @@ final class UpdateNotice {
             let adjusted = box.offsetBy(dx:0,dy:pressed == action ? 1 : 0)
             (primary ? green : NSColor(calibratedWhite:0.89,alpha:1)).withAlphaComponent(buttonOpacity).setFill()
             NSBezierPath(roundedRect:adjusted,xRadius:10,yRadius:10).fill()
-            let label = action == "cancel" ? "取消下载" : action == "update" ? (installationError == nil ? "更新" : "重试") : release == nil ? "收到！" : "稍后再说"
+            let label = result == nil ? ExperimentalPhysicsUpgradeTip.acknowledgement :
+                action == "cancel" ? "取消下载" : action == "update" ? (installationError == nil ? "更新" : "重试") : release == nil ? "收到！" : "稍后再说"
             let attributes: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:13,weight:.semibold),.foregroundColor:buttonTextColor ?? (primary ? NSColor.white : NSColor.darkGray)]
             let size = (label as NSString).size(withAttributes:attributes)
             (label as NSString).draw(at:NSPoint(x:adjusted.midX-size.width/2,y:adjusted.midY-size.height/2),withAttributes:attributes)

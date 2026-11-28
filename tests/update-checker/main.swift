@@ -18,6 +18,37 @@ assert(UpdateNotice(.current).buttons.count == 1)
 assert(UpdateNotice(.failed).release == nil)
 print("update_checks=12_passed")
 
+do {
+    let name = "GooglePiggy-Upgrade-Tip-Tests-" + UUID().uuidString
+    let prefs = UserDefaults(suiteName: name)!
+    defer { prefs.removePersistentDomain(forName: name) }
+    let app = "GooglePiggy Desktop Pet"
+    let legacy: [String: Any] = ["app": app, "platform": "macOS"]
+    func prepare(_ previous: [String: Any]?, _ version: String = "0.6.0") -> Bool {
+        ExperimentalPhysicsUpgradeTip.prepare(previousHeartbeat: previous, appName: app,
+                                              currentVersion: version, defaults: prefs)
+    }
+
+    assert(UpdateChecker.parse([row("v0.6.0-macos")]).map(\.version) == ["0.6.0"])
+    assert(!prepare(legacy, "0.5.8"))
+    assert(prepare(legacy))
+    assert(prepare(legacy.merging(["app_version": "0.6.0"]) { _, new in new })) // pending survives before display
+    ExperimentalPhysicsUpgradeTip.markPresented(defaults: prefs)
+    assert(!prepare(legacy))
+    prefs.removePersistentDomain(forName: name)
+    assert(!prepare(nil))
+    assert(!prepare(legacy)) // a new install cannot later be mistaken for an upgrade
+    prefs.removePersistentDomain(forName: name)
+    assert(!prepare(["app": app, "platform": "Windows"]))
+    prefs.removePersistentDomain(forName: name)
+    assert(!prepare(legacy.merging(["app_version": "0.6.0"]) { _, new in new }))
+
+    let tip = UpdateNotice.experimentalPhysicsTip()
+    assert(tip.release == nil && Set(tip.buttons.keys) == ["dismiss"])
+    assert(tip.petDecorationBounds == nil)
+    print("experimental_upgrade_tip=passed")
+}
+
 final class FixtureProtocol: URLProtocol {
     static var status = 200
     static var payload: [[String:Any]] = []

@@ -310,16 +310,23 @@ def main() -> None:
         gitignore_source = (source_dir / ".gitignore").read_text(encoding="utf-8")
         assert "applicationShouldTerminateAfterLastWindowClosed" in controller_source
         assert "return false" in controller_source
-        assert "restorePetWindowAfterMenuDismissal()" in controller_source
-        assert controller_source.index("menu.popUp(") < controller_source.index(
+        popup_source = controller_source[
+            controller_source.index("func showContextMenu"):
+            controller_source.index("private func restorePetWindowAfterMenuDismissal")
+        ]
+        assert popup_source.index(".popUp(") < popup_source.index(
             "restorePetWindowAfterMenuDismissal()"
         )
         assert "paragraph.lineBreakMode = .byCharWrapping" in controller_source
         assert "permissionBodyText(summary, color: ink).draw(" in controller_source
         assert "NSBezierPath(rect: bodyRect).addClip()" in controller_source
-        menu_source = controller_source[controller_source.index("func showContextMenu"):controller_source.index("@objc", controller_source.index("func showContextMenu"))]
+        menu_source = controller_source[
+            controller_source.index("func makeContextMenu"):
+            controller_source.index("func showContextMenu")
+        ]
         assert "预览：" not in menu_source
         assert "休息模式" in menu_source
+        assert "物理属性（实验性）" in menu_source
         assert "beginEdgeHideIfNeeded()" in controller_source
         assert "activityRequiresVisiblePet" in controller_source
         assert "startEdgeMotion(to: target" in controller_source

@@ -53,6 +53,11 @@ jobs:
           swiftc -framework AppKit macos/Sources/GooglePiggy/UpdateNotice.swift tests/update-checker/main.swift -o /tmp/googlepiggy-update-test
           /tmp/googlepiggy-update-test
 
+      - name: Test physics, impacts and upright hops
+        run: |
+          swiftc -O macos/Sources/GooglePiggy/PetPhysics.swift tests/physics/main.swift -o /tmp/googlepiggy-physics-test
+          /tmp/googlepiggy-physics-test assets/macos-resources/physics-shapes.json
+
       - name: Test appearance and pet decoration scaling
         run: |
           swiftc -framework AppKit macos/Sources/GooglePiggy/AppSupport.swift macos/Sources/GooglePiggy/FamilyStore.swift macos/Sources/GooglePiggy/FamilySelector.swift macos/Sources/GooglePiggy/UpdateNotice.swift macos/Sources/GooglePiggy/AppearancePreview.swift tests/appearance/main.swift -o /tmp/googlepiggy-appearance-tests
