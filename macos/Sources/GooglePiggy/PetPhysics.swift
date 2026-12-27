@@ -92,6 +92,30 @@ struct PetPhysicsParameters {
     var friction = 0.50
     var rollingResistance = 0.08
     var gripDamping = 12.0
+    var compliantContacts = true
+    var contactSoftness = 0.5
+}
+
+struct PetBodyCollider {
+    let shape: PetCollisionShape
+    let scale: Double
+    let mass: Double
+}
+
+enum PetFamilyGravity {
+    static let pigletScale = 0.48
+    static let pigletMass = 0.45 * pigletScale * pigletScale
+
+    // Normalize the attraction by display height and the configured screen gravity.
+    static func acceleration(toward offset: PhysicsVector, screenHeight: Double, gravity: Double) -> PhysicsVector {
+        let distance = hypot(offset.x, offset.y)
+        guard distance > 0.001, screenHeight > 0 else { return .zero }
+        let reach = screenHeight / 3
+        let softening = reach * 0.28
+        let strength = min(2.1, 1.16 * (reach * reach + softening * softening)
+            / (distance * distance + softening * softening))
+        return offset * (strength * gravity / distance)
+    }
 }
 
 struct PetPointerMotion {
@@ -143,17 +167,112 @@ struct PetPhysicsImpact {
     let normal: PhysicsVector
     let speed: Double
     let restitution: Double
+    var softness = 0.5
 
     // Brief normal compression; the drawing transform adds a smaller transverse stretch.
     func compression(at age: Double) -> Double {
         guard (0..<0.14).contains(age) else { return 0 }
         // Calibrate to 20% at e = 0.55. A softer collision can still visibly compress.
-        let peak = 0.20 + 0.16 * (restitution - 0.55)
+        let peak = (0.20 + 0.16 * (restitution - 0.55)) * (0.68 + 0.64 * softness)
         let strength = peak * min(1, speed * 0.000215 / 0.15)
         if age < 0.018 { return strength * (0.78 + 0.22 * age / 0.018) }
         let remaining = min(1, (0.14 - age) / 0.122)
         return strength * remaining * remaining
     }
+}
+
+struct PetAutoRightingSettings {
+    static let secondRange = 0...999
+    var enabled = false
+    var waitSeconds = 600
+    var variationSeconds = 0
+
+    var delayRange: ClosedRange<Double> {
+        let lower = max(0, waitSeconds - variationSeconds)
+        let upper = min(Self.secondRange.upperBound, waitSeconds + variationSeconds)
+        return Double(lower)...Double(upper)
+    }
+}
+
+struct PetAutoRightingClock {
+    private var deadline: Double?
+
+    mutating func update(at now: Double, settings: PetAutoRightingSettings, settled: Bool,
+                         canStart: Bool, chooseDelay: (ClosedRange<Double>) -> Double = { Double.random(in: $0) }) -> Bool {
+        guard settings.enabled, settled else {
+            deadline = nil
+            return false
+        }
+        let due = deadline ?? (now + chooseDelay(settings.delayRange))
+        deadline = due
+        guard canStart, now >= due else { return false }
+        deadline = nil
+        return true
+    }
+}
+
+// The same spring and friction law is used for a screen edge or two moving bodies.
+private struct PetCompliantContact {
+    static let minimumImpactSpeed = 65.0
+    let stiffness: Double
+    let damping: Double
+    let travel: Double
+    let durationLimit: Double
+    let restitution: Double
+    private var elapsed = 0.0
+    private var compressed = false
+
+    init(speed: Double, normalMobility: Double, radius: Double, restitution: Double, softness: Double) {
+        let flexibility = pow(2, (softness - 0.5) * 1.5)
+        travel = max(1, radius * 0.25 * flexibility)
+        durationLimit = 0.16 * flexibility
+        let frequency = min(112, max(44 / flexibility, speed / travel * 1.18))
+        let logBounce = -log(max(0.025, restitution))
+        let dampingRatio = logBounce / hypot(.pi, logBounce)
+        stiffness = frequency * frequency / normalMobility
+        damping = 2 * dampingRatio * frequency / normalMobility
+        self.restitution = restitution
+    }
+
+    mutating func impulse(depth: Double, normalSpeed: Double, slip: Double,
+                          normalMobility: Double, tangentMobility: Double, crossMobility: Double,
+                          friction: Double) -> (normal: Double, tangent: Double)? {
+        elapsed += PetRigidBody.timeStep
+        guard depth > 0, elapsed < durationLimit, depth <= travel * 1.7 else { return nil }
+        if normalSpeed >= 0 { compressed = true }
+        if compressed, restitution == 0 { return nil }
+
+        let load = max(0, stiffness * depth - damping * normalSpeed)
+        let normal = load * PetRigidBody.timeStep
+        let limit = friction * normal
+        // The normal load builds during compression. Use the slip halfway through
+        // this impulse so tangential work is dissipative even when rotation changes.
+        let meanSlip = slip + normal * crossMobility / 2
+        let tangent = max(-limit, min(limit, -meanSlip / tangentMobility))
+        if restitution == 0 {
+            let response = normal * normalMobility + tangent * crossMobility
+            if response > -normalSpeed {
+                let fraction = max(0, -normalSpeed) / response
+                return (normal * fraction, tangent * fraction)
+            }
+        }
+        return (normal, tangent)
+    }
+}
+
+private func contactSection(_ points: [PhysicsVector], normal: PhysicsVector,
+                            tangent: PhysicsVector, plane: Double) -> ClosedRange<Double>? {
+    var lower = Double.infinity, upper = -Double.infinity
+    for i in points.indices {
+        let a = points[i], b = points[(i + 1) % points.count]
+        let u = physicsDot(a, normal) - plane, v = physicsDot(b, normal) - plane
+        guard (u < 0 && v >= 0) || (v < 0 && u >= 0) else { continue }
+        let crossing = a + (b - a) * (u / (u - v))
+        let x = physicsDot(crossing, tangent)
+        lower = min(lower, x)
+        upper = max(upper, x)
+    }
+    return lower <= upper ? lower...upper : nil
 }
 
 struct PetRigidBody {
@@ -166,13 +285,21 @@ struct PetRigidBody {
     private(set) var impact: PetPhysicsImpact?
     private var restingTime = 0.0
     private var touchingWalls: UInt8 = 0
+    private var compliantWalls: [Int: PetCompliantContact] = [:]
+    private let contactIdentity = UUID()
+    private var contactStep = 0
+    private var compliantPairs: [UUID: (step: Int, contact: PetCompliantContact)] = [:]
     private var uprightHop: UprightHop?
     private(set) var isStandingUpright = false
     var isHoppingUpright: Bool { uprightHop != nil }
     var canHopUpright: Bool {
-        !isHoppingUpright && physicsDot(velocity, velocity) <= 12 * 12 && abs(angularVelocity) <= 0.16
+        !isHoppingUpright && compliantWalls.isEmpty && compliantPairs.isEmpty
+            && physicsDot(velocity, velocity) <= 12 * 12 && abs(angularVelocity) <= 0.16
     }
     var asleep: Bool { restingTime >= 0.35 }
+    var canAutoRight: Bool {
+        asleep && grab == nil && canHopUpright && abs(angle.remainder(dividingBy: 2 * .pi)) > .pi / 180
+    }
 
     init(center: PhysicsVector) { self.center = center }
 
@@ -210,6 +337,8 @@ struct PetRigidBody {
 
     mutating func startUprightHop(shape: PetCollisionShape, scale: Double, arena: CGRect, gravity: Double,
                                   protectedHeight: ClosedRange<Double>? = nil) {
+        compliantWalls.removeAll()
+        compliantPairs.removeAll()
         let shortestAngle = angle.remainder(dividingBy: 2 * .pi)
         // Allow the turning silhouette to clear the floor, including when starting upside down.
         let turningReach = (0...16).map { step in
@@ -272,17 +401,26 @@ struct PetRigidBody {
 
     mutating func step(shape: PetCollisionShape, scale: Double, arena: CGRect,
                        parameters: PetPhysicsParameters, target: PhysicsVector?,
-                       targetVelocity: PhysicsVector = .zero) {
+                       targetVelocity: PhysicsVector = .zero, attraction: PhysicsVector = .zero) {
         impact = nil
+        contactStep &+= 1
+        if !compliantPairs.isEmpty {
+            compliantPairs = compliantPairs.filter { $0.value.step == contactStep - 1 }
+        }
         if let uprightHop, target == nil {
             advanceUprightHop(uprightHop, shape: shape, scale: scale, arena: arena)
             return
         }
         cancelUprightHop()
-        guard !asleep || target != nil else { return }
+        let acceleration = attraction - PhysicsVector(0, parameters.gravity)
+        if asleep, target == nil {
+            let floorLoad = max(0, -acceleration.y)
+            guard acceleration.y > 0.01 || abs(acceleration.x) > max(0.01, floorLoad * parameters.friction) else { return }
+            wake()
+        }
         let dt = Self.timeStep
         let inverseInertia = 1 / (shape.inertia * scale * scale)
-        velocity.y -= parameters.gravity * dt
+        velocity += acceleration * dt
         if let grab, let target {
             let arm = physicsRotated(grab, by: angle)
             // Viscous torque at the mouse joint. The body can still swing under gravity.
@@ -311,12 +449,44 @@ struct PetRigidBody {
             guard let extreme = vertices.min(by: { physicsDot($0, normal) < physicsDot($1, normal) }) else { continue }
             let support = physicsDot(extreme, normal)
             let penetration = wall.offset - physicsDot(center, normal) - support
+            if penetration <= 0 { compliantWalls.removeValue(forKey: index) }
             guard penetration >= -0.15 else { continue }
             let wallBit = UInt8(1) << index
             let alreadyTouching = previousWalls & wallBit != 0
             if penetration >= 0 || alreadyTouching { touchingWalls |= wallBit }
-            if penetration > 0 { center += normal * penetration }
             let tangent = PhysicsVector(-normal.y, normal.x)
+            let friction = parameters.friction
+            let closingSpeed = -physicsDot(velocityAt(extreme), normal)
+            if penetration > 0, target == nil, parameters.compliantContacts {
+                if !alreadyTouching, closingSpeed > PetCompliantContact.minimumImpactSpeed {
+                    let lever = cross(extreme, normal)
+                    compliantWalls[index] = PetCompliantContact(speed: closingSpeed,
+                        normalMobility: 1 + lever * lever * inverseInertia, radius: shape.radius * scale,
+                        restitution: parameters.restitution, softness: parameters.contactSoftness)
+                    recordImpact(arm: extreme, normal: normal, speed: closingSpeed,
+                                 restitution: parameters.restitution, parameters: parameters)
+                }
+                if var material = compliantWalls[index] {
+                    let plane = wall.offset - physicsDot(center, normal)
+                    let patch = contactSection(vertices, normal: normal, tangent: tangent, plane: plane)
+                    let lateral = patch.map { ($0.lowerBound + $0.upperBound) / 2 } ?? physicsDot(extreme, tangent)
+                    let arm = normal * plane + tangent * lateral
+                    let v = velocityAt(arm)
+                    let n = cross(arm, normal), t = cross(arm, tangent)
+                    if let impulse = material.impulse(depth: penetration, normalSpeed: physicsDot(v, normal),
+                        slip: physicsDot(v, tangent), normalMobility: 1 + n * n * inverseInertia,
+                        tangentMobility: 1 + t * t * inverseInertia, crossMobility: n * t * inverseInertia,
+                        friction: friction) {
+                        apply(normal * impulse.normal + tangent * impulse.tangent, at: arm, inverseInertia: inverseInertia)
+                        compliantWalls[index] = material
+                        continue
+                    }
+                    compliantWalls.removeValue(forKey: index)
+                }
+            } else {
+                compliantWalls.removeValue(forKey: index)
+            }
+            if penetration > 0 { center += normal * penetration }
             // Only near-coplanar points can share a supporting load.
             let adjacent = vertices.filter { physicsDot($0, normal) - support < 1e-7 * scale }
             let first = adjacent.min { physicsDot($0, tangent) < physicsDot($1, tangent) } ?? extreme
@@ -333,9 +503,8 @@ struct PetRigidBody {
                 let normalSpeed = physicsDot(velocityAt(arm), normal)
                 let closingSpeed = -normalSpeed
                 let bounce = !alreadyTouching && closingSpeed > 45 ? closingSpeed * parameters.restitution : 0
-                if !alreadyTouching, penetration >= 0, closingSpeed > 65, closingSpeed > (impact?.speed ?? 0) {
-                    impact = PetPhysicsImpact(arm: arm, normal: normal, speed: closingSpeed,
-                                              restitution: parameters.restitution)
+                if !alreadyTouching, penetration >= 0 {
+                    recordImpact(arm: arm, normal: normal, speed: closingSpeed, restitution: parameters.restitution, parameters: parameters)
                 }
                 contacts.append(Contact(arm: arm, normal: normal, bounce: bounce, isFloor: wall.floor))
             }
@@ -353,8 +522,7 @@ struct PetRigidBody {
                 apply(contact.normal * (normalImpulse - contact.normalImpulse), at: contact.arm, inverseInertia: inverseInertia)
                 contact.normalImpulse = normalImpulse
 
-                let friction = contact.isFloor ? parameters.friction : 0.15
-                let limit = friction * normalImpulse
+                let limit = parameters.friction * normalImpulse
                 let tangentMass = cross(contact.arm, tangent)
                 let slip = physicsDot(velocityAt(contact.arm), tangent)
                 let frictionImpulse = min(limit, max(-limit, contact.frictionImpulse - slip / (1 + tangentMass * tangentMass * inverseInertia)))
@@ -364,12 +532,13 @@ struct PetRigidBody {
             }
         }
         let floorImpulse = contacts.filter(\.isFloor).reduce(0) { $0 + $1.normalImpulse }
-        // Viscous rolling resistance loses energy while rotating without propping up a tilted body.
+        // Rolling resistance acts on sustained floor contact. A compliant impact
+        // already loses energy through its spring damping and tangential slip.
         angularVelocity *= exp(-parameters.rollingResistance * floorImpulse / (shape.radius * scale))
 
         let nearlyStill = physicsDot(velocity, velocity) < 3 * 3 && abs(angularVelocity) < 0.09
-        if target == nil && nearlyStill {
-            if parameters.gravity == 0 {
+        if target == nil && nearlyStill && compliantWalls.isEmpty {
+            if physicsDot(acceleration, acceleration) < 0.0001 {
                 settle()
                 return
             }
@@ -382,7 +551,11 @@ struct PetRigidBody {
             }
             if floorImpulse > 0, let support = shape.floorSupport(near: angle) {
                 let span = shape.vertices.map { physicsRotated($0 * scale, by: support.angle).x }
-                if center.x + span.min()! >= arena.minX, center.x + span.max()! <= arena.maxX {
+                let loadOffset = support.height * scale * acceleration.x / max(0.01, -acceleration.y)
+                let first = physicsRotated(shape.vertices[support.firstVertex] * scale, by: support.angle).x
+                let last = physicsRotated(shape.vertices[support.lastVertex] * scale, by: support.angle).x
+                if acceleration.y < 0, (min(first, last)...max(first, last)).contains(loadOffset),
+                   center.x + span.min()! >= arena.minX, center.x + span.max()! <= arena.maxX {
                     // Correct only the sub-degree contact jitter of a genuinely supporting face.
                     angle = support.angle
                     center.y = arena.minY + support.height * scale
@@ -400,6 +573,14 @@ struct PetRigidBody {
         drivePoint(arm, toward: pointVelocity, inverseInertia: 1 / (shape.inertia * scale * scale), softness: 0)
         self.grab = nil
         wake()
+    }
+
+    private mutating func recordImpact(arm: PhysicsVector, normal: PhysicsVector, speed: Double,
+                                       restitution: Double, parameters: PetPhysicsParameters) {
+        guard parameters.compliantContacts, speed > PetCompliantContact.minimumImpactSpeed,
+              speed > (impact?.speed ?? 0) else { return }
+        impact = PetPhysicsImpact(arm: arm, normal: normal, speed: speed, restitution: restitution,
+                                  softness: parameters.contactSoftness)
     }
 
     private mutating func settle() {
@@ -429,6 +610,170 @@ struct PetRigidBody {
         velocity += impulse
         angularVelocity += cross(arm, impulse) * inverseInertia
     }
+
+    /// One convex contact per pair after the per-body wall pass.
+    @discardableResult
+    mutating func collide(with other: inout PetRigidBody, collider: PetBodyCollider,
+                          otherCollider: PetBodyCollider, parameters: PetPhysicsParameters) -> Bool {
+        let contactID = other.contactIdentity
+        let separation = other.center - center
+        let radius = collider.shape.radius * collider.scale + otherCollider.shape.radius * otherCollider.scale
+        guard physicsDot(separation, separation) < radius * radius else {
+            compliantPairs.removeValue(forKey: contactID)
+            return false
+        }
+        let a = collider.shape.vertices.map { center + physicsRotated($0 * collider.scale, by: angle) }
+        let b = otherCollider.shape.vertices.map { other.center + physicsRotated($0 * otherCollider.scale, by: other.angle) }
+
+        func span(_ points: [PhysicsVector], along axis: PhysicsVector) -> ClosedRange<Double> {
+            var low = physicsDot(points[0], axis), high = low
+            for point in points.dropFirst() {
+                let projection = physicsDot(point, axis)
+                low = min(low, projection)
+                high = max(high, projection)
+            }
+            return low...high
+        }
+
+        var normal = PhysicsVector.zero
+        var depth = Double.infinity
+        for points in [a, b] {
+            for i in points.indices {
+                let edge = points[(i + 1) % points.count] - points[i]
+                let length = hypot(edge.x, edge.y)
+                guard length > 0.001 else { continue }
+                let axis = PhysicsVector(-edge.y, edge.x) / length
+                let first = span(a, along: axis), second = span(b, along: axis)
+                let forward = first.upperBound - second.lowerBound
+                let backward = second.upperBound - first.lowerBound
+                let overlap = min(forward, backward)
+                guard overlap > 0 else {
+                    compliantPairs.removeValue(forKey: contactID)
+                    return false
+                }
+                if overlap < depth {
+                    depth = overlap
+                    normal = forward < backward ? axis : -axis
+                }
+            }
+        }
+        guard depth.isFinite else { return false }
+
+        let tangent = PhysicsVector(-normal.y, normal.x)
+        let faceA = span(a, along: normal).upperBound
+        let faceB = span(b, along: normal).lowerBound
+        let supportingA = a.filter { faceA - physicsDot($0, normal) < 0.7 }
+        let supportingB = b.filter { physicsDot($0, normal) - faceB < 0.7 }
+        let pa = span(supportingA, along: tangent), pb = span(supportingB, along: tangent)
+        let lateral = (max(pa.lowerBound, pb.lowerBound) + min(pa.upperBound, pb.upperBound)) / 2
+        let point = normal * ((faceA + faceB) / 2) + tangent * lateral
+        let invMass = isHoppingUpright ? 0 : 1 / collider.mass
+        let otherInvMass = other.isHoppingUpright ? 0 : 1 / otherCollider.mass
+        let totalInvMass = invMass + otherInvMass
+        guard totalInvMass > 0 else { return true }
+        let inertia = invMass / (collider.shape.inertia * collider.scale * collider.scale)
+        let otherInertia = otherInvMass / (otherCollider.shape.inertia * otherCollider.scale * otherCollider.scale)
+
+        var arm = point - center, otherArm = point - other.center
+        var relative = other.velocityAt(otherArm) - velocityAt(arm)
+        let speed = -physicsDot(relative, normal)
+        let wasCompliant = compliantPairs[contactID] != nil
+        let canCompress = parameters.compliantContacts && !isHoppingUpright && !other.isHoppingUpright && grab == nil && other.grab == nil
+        if !wasCompliant, speed > PetCompliantContact.minimumImpactSpeed, canCompress {
+            let n = cross(arm, normal), otherN = cross(otherArm, normal)
+            let normalMobility = totalInvMass + n * n * inertia + otherN * otherN * otherInertia
+            let radius = min(collider.shape.radius * collider.scale, otherCollider.shape.radius * otherCollider.scale)
+            compliantPairs[contactID] = (contactStep, PetCompliantContact(speed: speed, normalMobility: normalMobility,
+                radius: radius, restitution: parameters.restitution, softness: parameters.contactSoftness))
+            recordImpact(arm: arm, normal: -normal, speed: speed, restitution: parameters.restitution, parameters: parameters)
+            other.recordImpact(arm: otherArm, normal: normal, speed: speed, restitution: parameters.restitution, parameters: parameters)
+        }
+
+        if var material = compliantPairs[contactID]?.contact, canCompress {
+            let plane = (faceA + faceB) / 2
+            if let first = contactSection(a, normal: normal, tangent: tangent, plane: plane),
+               let second = contactSection(b, normal: normal, tangent: tangent, plane: plane) {
+                let patch = (max(first.lowerBound, second.lowerBound) + min(first.upperBound, second.upperBound)) / 2
+                let pressure = normal * plane + tangent * patch
+                arm = pressure - center
+                otherArm = pressure - other.center
+                relative = other.velocityAt(otherArm) - velocityAt(arm)
+            }
+            let n = cross(arm, normal), otherN = cross(otherArm, normal)
+            let t = cross(arm, tangent), otherT = cross(otherArm, tangent)
+            if let impulse = material.impulse(depth: depth, normalSpeed: physicsDot(relative, normal),
+                slip: physicsDot(relative, tangent), normalMobility: totalInvMass + n * n * inertia + otherN * otherN * otherInertia,
+                tangentMobility: totalInvMass + t * t * inertia + otherT * otherT * otherInertia,
+                crossMobility: n * t * inertia + otherN * otherT * otherInertia, friction: parameters.friction) {
+                compliantPairs[contactID] = (contactStep, material)
+                applyPairImpulse(normal * impulse.normal + tangent * impulse.tangent, arm: arm, otherArm: otherArm,
+                                 mass: invMass, otherMass: otherInvMass, inertia: inertia, otherInertia: otherInertia,
+                                 other: &other)
+                return true
+            }
+            compliantPairs.removeValue(forKey: contactID)
+        } else {
+            compliantPairs.removeValue(forKey: contactID)
+        }
+
+        let correction = normal * (0.7 * max(0, depth - 0.15) / totalInvMass)
+        center -= correction * invMass
+        other.center += correction * otherInvMass
+
+        let n = cross(arm, normal), otherN = cross(otherArm, normal)
+        let t = cross(arm, tangent), otherT = cross(otherArm, tangent)
+        let normalMobility = totalInvMass + n * n * inertia + otherN * otherN * otherInertia
+        let tangentMobility = totalInvMass + t * t * inertia + otherT * otherT * otherInertia
+        let crossMobility = n * t * inertia + otherN * otherT * otherInertia
+        let restitution = !wasCompliant && speed > 45 ? parameters.restitution : 0
+        if !wasCompliant {
+            recordImpact(arm: arm, normal: -normal, speed: speed, restitution: restitution, parameters: parameters)
+            other.recordImpact(arm: otherArm, normal: normal, speed: speed, restitution: restitution, parameters: parameters)
+        }
+        let normalImpulse = max(0, -(1 + restitution) * physicsDot(relative, normal) / normalMobility)
+        let limit = parameters.friction * normalImpulse
+        let tangentImpulse = max(-limit, min(limit, -(physicsDot(relative, tangent) + normalImpulse * crossMobility) / tangentMobility))
+        applyPairImpulse(normal * normalImpulse + tangent * tangentImpulse, arm: arm, otherArm: otherArm,
+                         mass: invMass, otherMass: otherInvMass, inertia: inertia, otherInertia: otherInertia, other: &other)
+        return true
+    }
+
+    private mutating func applyPairImpulse(_ impulse: PhysicsVector, arm: PhysicsVector, otherArm: PhysicsVector,
+                                           mass: Double, otherMass: Double, inertia: Double, otherInertia: Double,
+                                           other: inout PetRigidBody) {
+        velocity -= impulse * mass
+        other.velocity += impulse * otherMass
+        angularVelocity -= cross(arm, impulse) * inertia
+        other.angularVelocity += cross(otherArm, impulse) * otherInertia
+        if mass > 0, physicsDot(velocity, velocity) > 9 || abs(angularVelocity) > 0.09 { wake() }
+        if otherMass > 0, physicsDot(other.velocity, other.velocity) > 9 || abs(other.angularVelocity) > 0.09 { other.wake() }
+    }
+
+    mutating func cancelEdgeCompression(at visibleCenter: PhysicsVector? = nil) {
+        guard !compliantWalls.isEmpty else { return }
+        if let visibleCenter { center = visibleCenter }
+        compliantWalls.removeAll()
+        touchingWalls = 0
+    }
+
+    func displayedCenter(collider: PetBodyCollider, in arena: CGRect) -> PhysicsVector {
+        guard !compliantWalls.isEmpty else { return center }
+        return confinedCenter(collider: collider, in: arena)
+    }
+
+    private func confinedCenter(collider: PetBodyCollider, in arena: CGRect) -> PhysicsVector {
+        let points = collider.shape.vertices.map { physicsRotated($0 * collider.scale, by: angle) }
+        let x = max(arena.minX - points.map(\.x).min()!, min(arena.maxX - points.map(\.x).max()!, center.x))
+        let y = max(arena.minY - points.map(\.y).min()!, min(arena.maxY - points.map(\.y).max()!, center.y))
+        return .init(x, y)
+    }
+
+    mutating func confine(collider: PetBodyCollider, to arena: CGRect) {
+        let position = confinedCenter(collider: collider, in: arena)
+        if compliantWalls[0] == nil && compliantWalls[1] == nil { center.x = position.x }
+        if compliantWalls[2] == nil && compliantWalls[3] == nil { center.y = position.y }
+    }
+
 }
 
 struct PetTrackpadDrag {

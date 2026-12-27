@@ -18,7 +18,7 @@ final class UpdateChecker {
     private var manualRequested = false
     private let session: URLSession
     init(session: URLSession = .shared) { self.session = session }
-    static let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.6.0"
+    static let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
     static func version(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard (2...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
@@ -85,10 +85,10 @@ final class UpdateChecker {
     }
 }
 
-enum ExperimentalPhysicsUpgradeTip {
-    private static let introduced = "0.6.0"
-    private static let key = "ExperimentalPhysicsUpgradeTip"
-    static let message = "PS：右键点击猪猪，查看最新实验性功能"
+enum WardrobeUpgradeTip {
+    private static let introduced = "1.0.0"
+    private static let key = "WardrobeUpgradeTip"
+    static let message = "右键点击猪猪，试试换衣间和物理属性"
     static let acknowledgement = "我已知晓"
 
     static func prepare(previousHeartbeat: [String: Any]?, appName: String,
@@ -124,7 +124,7 @@ final class UpdateNotice {
     var installationError: String?
     init(_ result: UpdateResult, current: String = UpdateChecker.currentVersion) { self.result = result; self.current = current }
     private init() { result = nil; current = UpdateChecker.currentVersion }
-    static func experimentalPhysicsTip() -> UpdateNotice { UpdateNotice() }
+    static func wardrobeUpgradeTip() -> UpdateNotice { UpdateNotice() }
 
     var release: PiggyRelease? { if case .available(let release)? = result { return release }; return nil }
     var rect: NSRect {
@@ -193,7 +193,7 @@ final class UpdateNotice {
         } else {
             let title: String
             if appearancePreview { title = "这是示例对话，调整外观即可查看效果。" }
-            else if result == nil { title = ExperimentalPhysicsUpgradeTip.message }
+            else if result == nil { title = WardrobeUpgradeTip.message }
             else if case .current? = result { title = "当前已是最新版本啦！" }
             else { title = "暂时无法检查更新，请稍后重试" }
             text(title,NSRect(x:rect.minX+20,y:rect.minY+47,width:304,height:25),release == nil && title.count > 16 ? 15 : 17,.semibold)
@@ -203,7 +203,7 @@ final class UpdateNotice {
             let adjusted = box.offsetBy(dx:0,dy:pressed == action ? 1 : 0)
             (primary ? green : NSColor(calibratedWhite:0.89,alpha:1)).withAlphaComponent(buttonOpacity).setFill()
             NSBezierPath(roundedRect:adjusted,xRadius:10,yRadius:10).fill()
-            let label = result == nil ? ExperimentalPhysicsUpgradeTip.acknowledgement :
+            let label = result == nil ? WardrobeUpgradeTip.acknowledgement :
                 action == "cancel" ? "取消下载" : action == "update" ? (installationError == nil ? "更新" : "重试") : release == nil ? "收到！" : "稍后再说"
             let attributes: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:13,weight:.semibold),.foregroundColor:buttonTextColor ?? (primary ? NSColor.white : NSColor.darkGray)]
             let size = (label as NSString).size(withAttributes:attributes)

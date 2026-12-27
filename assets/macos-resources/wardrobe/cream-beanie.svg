@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 224 158" role="img" aria-labelledby="title">
+  <title id="title">奶油毛绒帽</title>
+  <defs>
+    <linearGradient id="crown" x1="15%" y1="0%" x2="83%" y2="93%">
+      <stop stop-color="#fff5df"/><stop offset=".68" stop-color="#f2dfbc"/><stop offset="1" stop-color="#e5cba1"/>
+    </linearGradient>
+    <linearGradient id="band" x2="0%" y2="100%">
+      <stop stop-color="#faebcf"/><stop offset="1" stop-color="#e4c59a"/>
+    </linearGradient>
+  </defs>
+  <path d="M82 38c-6-5-5-15 3-19 0-9 10-15 18-13 6-7 18-6 24 1 9-3 19 3 20 12 9 2 12 13 7 20-5 7-14 9-22 7l-32 3c-8 2-15-2-18-11Z" fill="url(#crown)" stroke="#c7a77c" stroke-width="1.7"/>
+  <path d="M86 31c2 6 8 8 14 6 5 6 12 5 16 2 5 4 12 3 16-2 8 2 14-2 16-8 0 12-10 18-21 17l-26 3C92 50 86 44 86 31Z" fill="#d9bd97" opacity=".56"/>
+  <path d="M18 106C25 65 61 37 106 35c50-3 88 22 98 72L93 127Z" fill="url(#crown)" stroke="#c7a77c" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M102 36c38 8 67 30 79 70l17 1c-7-29-23-51-43-62-16-8-35-11-53-9Z" fill="#dabe93" opacity=".48"/>
+  <path d="M103 37c33 7 62 33 72 65" fill="none" stroke="#c8a67b" stroke-width="1.65" stroke-linecap="round"/>
+  <path d="M30 96c9-24 25-39 47-48" fill="none" stroke="#fffaec" stroke-width="2.2" opacity=".75" stroke-linecap="round"/>
+  <path d="M14 107c28-16 67-19 100-20 41-1 76 6 95 17 7 5 9 22 5 30-3 9-14 14-36 15-30 2-47-5-73-6-27-2-49 3-72 5-18 1-24-4-26-14-2-9 0-22 7-27Z" fill="url(#band)" stroke="#bb996f" stroke-width="1.8"/>
+  <path d="M19 138c31 3 61-8 88-7 41 0 65 13 98 7-7 8-26 11-44 9-18-2-38-5-55-5-36-1-64 9-88 5Z" fill="#c8996a" opacity=".45"/>
+  <path d="M16 112c28-14 65-18 99-18 40 0 70 7 91 17" fill="none" stroke="#fff4dc" stroke-width="2.6" opacity=".9" stroke-linecap="round"/>
+  <g fill="none" stroke="#c29e73" stroke-width="2.3" opacity=".70" stroke-linecap="round">
+    <path d="M32 107c-6 8-8 21-5 30"/><path d="M51 103c-5 10-7 21-4 32"/>
+    <path d="M73 100c-4 9-5 23-2 31"/><path d="M95 99c-2 11-2 21 0 29"/>
+    <path d="M118 99c2 10 2 20 0 29"/><path d="M140 100c3 10 3 22 1 30"/>
+    <path d="M161 102c5 10 5 22 2 32"/><path d="M182 106c5 9 6 21 3 31"/>
+    <path d="M200 112c4 7 5 16 2 24"/>
+  </g>
+</svg>

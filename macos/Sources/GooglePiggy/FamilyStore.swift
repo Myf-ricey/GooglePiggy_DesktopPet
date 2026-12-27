@@ -81,8 +81,16 @@ final class FamilyStore {
         let completedAt: Double
     }
 
-    var nodes: [String: FamilyNode] = [:]
-    private var pendingAutoSelection: String?
+    var nodes: [String: FamilyNode] = [:] { didSet { treeDirty = true } }
+    var automaticSelectionDeferred = false
+    private var cachedChildren: [String: [FamilyNode]] = [:]
+    private var cachedRoots: [FamilyNode] = []
+    private var nextChildExpiry = Date.distantPast
+    private var treeDirty = true
+    private let observer = FamilyLifecycleObserver()
+    private let observationQueue = DispatchQueue(label: "GooglePiggy.family-lifecycle", qos: .utility)
+    private var observationInFlight = false
+    private var pendingAutoSelections: [String: Date] = [:]
     var selectedID = ""
     private let dismissedResultsURL: URL
     private var dismissedResults: [String: DismissedResult]
@@ -97,7 +105,7 @@ final class FamilyStore {
         } ?? [:]
     }
     func select(_ id: String) {
-        pendingAutoSelection = nil
+        pendingAutoSelections.removeAll(keepingCapacity: true)
         selectedID = id
         try? writeJSONAtomic(["id": id], to: defaultStateDirectory().appendingPathComponent("selected-family.json"))
     }
@@ -116,17 +124,40 @@ final class FamilyStore {
         }
     }
     private var scannedDirectory: DirectoryStamp?
-    private var rolloutModifications: [String:Date] = [:]
-    private var metadataAttempts: [String:Date] = [:]
     private var observationAt = Date.distantPast
     private var titleRefresh = Date.distantPast
-    var roots: [FamilyNode] {
-        nodes.values.filter { $0.parent.isEmpty && ($0.active || $0.unread || !children($0.id).isEmpty) }
-            .sorted { $0.created < $1.created }
+    private func updateTree(at now: Date) {
+        guard treeDirty || now >= nextChildExpiry else { return }
+        treeDirty = false
+        nextChildExpiry = .distantFuture
+        cachedChildren.removeAll(keepingCapacity: true)
+        for child in nodes.values where !child.parent.isEmpty {
+            if child.active {
+                cachedChildren[child.parent, default: []].append(child)
+            } else if let completion = child.completion {
+                let expiry = completion.addingTimeInterval(2.84)
+                if now < expiry {
+                    cachedChildren[child.parent, default: []].append(child)
+                    nextChildExpiry = min(nextChildExpiry, expiry)
+                }
+            }
+        }
+        for parent in Array(cachedChildren.keys) {
+            cachedChildren[parent]?.sort { $0.created < $1.created }
+        }
+        cachedRoots = nodes.values.filter {
+            $0.parent.isEmpty && ($0.active || $0.unread || cachedChildren[$0.id] != nil)
+        }.sorted { $0.created < $1.created }
     }
+
+    var roots: [FamilyNode] {
+        updateTree(at: Date())
+        return cachedRoots
+    }
+
     func children(_ root: String) -> [FamilyNode] {
-        nodes.values.filter { $0.parent == root && ($0.active || ($0.completion.map { Date().timeIntervalSince($0) < 2.84 } ?? false)) }
-            .sorted { $0.created < $1.created }
+        updateTree(at: Date())
+        return cachedChildren[root] ?? []
     }
     var selected: FamilyNode? { nodes[selectedID] }
     func ingest(_ value: [String: Any], now: Date = Date()) {
@@ -167,7 +198,7 @@ final class FamilyStore {
         if internalPrompt && (!meta.registered || memoryRequest) && meta.parent.isEmpty && (nodes[actor]?.parent ?? "").isEmpty {
             internalSessions.insert(actor)
             nodes.removeValue(forKey: actor) // SessionStart may have made a shell.
-            if pendingAutoSelection == actor { pendingAutoSelection = nil }
+            pendingAutoSelections.removeValue(forKey: actor)
             if selectedID == actor { select("") }
             return
         }
@@ -185,6 +216,7 @@ final class FamilyStore {
         }
         let turn = explicitAgent.isEmpty ? (value["turn_id"] as? String ?? "") : ""
         let begins = ["UserPromptSubmit", "SubagentStart", "PreCompact", "ResumeDetected"].contains(event)
+        let previousCompletion = node.completion
         if node.retiredTurns.contains(turn), !turn.isEmpty { return }
         if begins, !turn.isEmpty, turn != node.turn {
             if !node.turn.isEmpty { node.retiredTurns.insert(node.turn) }
@@ -196,6 +228,8 @@ final class FamilyStore {
         if node.completion != nil, !begins, ["PreToolUse", "PostToolUse", "SubagentStop", "Stop", "TaskCompleteFallback"].contains(event) { return }
         if node.status == "compacting", ["PreToolUse", "PostToolUse"].contains(event) { return }
         if event == "PostCompact", node.status != "compacting" { return }
+        let wasActive = node.active
+        let wasUnread = node.unread
         let newStatus = value["status"] as? String ?? "idle"
         if newStatus != node.status || begins { node.changed = now }
         node.lastEventAt = now
@@ -210,22 +244,33 @@ final class FamilyStore {
             node.unread = !isResultDismissed(node, completedAt: now)
         }
         if begins { node.active = true; node.completion = nil; node.unread = false; node.resultCompletedAt = nil }
-        if begins && ["UserPromptSubmit", "ResumeDetected", "PreCompact"].contains(event) && node.parent.isEmpty {
-            pendingAutoSelection = actor
+        if wasActive != node.active || wasUnread != node.unread || previousCompletion != node.completion {
+            treeDirty = true
         }
-        if selectedID.isEmpty { selectedID = node.parent.isEmpty ? actor : node.parent }
+        if begins && ["UserPromptSubmit", "ResumeDetected", "PreCompact"].contains(event) && node.parent.isEmpty {
+            pendingAutoSelections[actor] = max(pendingAutoSelections[actor] ?? .distantPast, now)
+        }
+        if selectedID.isEmpty, !automaticSelectionDeferred {
+            selectedID = node.parent.isEmpty ? actor : node.parent
+        }
     }
     func reconcileSelection(now: Date = Date()) {
-        let available = roots
+        guard !automaticSelectionDeferred else { return }
+        updateTree(at: now)
+        let available = cachedRoots
         func working(_ node: FamilyNode) -> Bool {
             guard node.status != "interrupted" else { return false }
-            return node.active || children(node.id).contains { $0.active && $0.status != "interrupted" }
+            return node.active || cachedChildren[node.id]?.contains { $0.active && $0.status != "interrupted" } == true
         }
         let running = available.filter(working)
         let newest = { (nodes: [FamilyNode]) in nodes.max { $0.lastEventAt < $1.lastEventAt } }
         var target = selectedID
-        if let wanted = pendingAutoSelection, running.contains(where: { $0.id == wanted }) { target = wanted }
-        else if !running.contains(where: { $0.id == selectedID }) {
+        let requested = running.compactMap { node in
+            pendingAutoSelections[node.id].map { (id: node.id, at: $0) }
+        }
+        if let wanted = requested.max(by: { $0.at < $1.at }) {
+            target = wanted.id
+        } else if !running.contains(where: { $0.id == selectedID }) {
             if let active = newest(running) { target = active.id }
             else if !available.contains(where: { $0.id == selectedID && $0.active }) {
                 if let paused = newest(available.filter { $0.active }) { target = paused.id }
@@ -233,13 +278,14 @@ final class FamilyStore {
                 else { target = "" }
             }
         }
-        pendingAutoSelection = nil
+        pendingAutoSelections.removeAll(keepingCapacity: true)
         if target != selectedID { select(target) }
     }
     func dismissResult(_ id: String, completedAt: Date) {
         guard let node = nodes[id], node.parent.isEmpty, node.unread,
               node.resultCompletedAt == completedAt else { return }
         node.unread = false
+        treeDirty = true
         dismissedResults[id] = DismissedResult(turn: node.turn, completedAt: completedAt.timeIntervalSince1970)
         try? writeJSONAtomic(dismissedResults.mapValues { ["turn": $0.turn, "completed_at": $0.completedAt] },
                              to: dismissedResultsURL)
@@ -254,22 +300,20 @@ final class FamilyStore {
     func childIsPaused(_ node: FamilyNode) -> Bool {
         node.status == "interrupted" || nodes[node.parent]?.status == "interrupted"
     }
-    func reconcileObservations() {
-        let now = Date()
-        guard now.timeIntervalSince(observationAt) >= 1 else { return }
+    private func observationInput(at now: Date) -> [FamilyLifecycleObserver.Thread]? {
+        guard now.timeIntervalSince(observationAt) >= 1 else { return nil }
         observationAt = now
-        for node in Array(nodes.values) {
-            guard node.active || node.parent.isEmpty else { continue }
-            if node.rollout.isEmpty {
-                guard now.timeIntervalSince(metadataAttempts[node.id] ?? .distantPast) > 15 else { continue }
-                metadataAttempts[node.id] = now; node.rollout = lookupThreadMetadata(node.id).rollout
-            }
-            guard !node.rollout.isEmpty,
-                let attributes = try? FileManager.default.attributesOfItem(atPath:node.rollout),
-                let modified = attributes[.modificationDate] as? Date,
-                rolloutModifications[node.id] != modified else { continue }
-            rolloutModifications[node.id] = modified
-            guard let observed = latestLifecycle(at:node.rollout), observed.date > node.lastEventAt else { continue }
+        return nodes.values.filter { $0.active || $0.parent.isEmpty }.map {
+            FamilyLifecycleObserver.Thread(id: $0.id, rollout: $0.rollout)
+        }
+    }
+
+    private func applyObservations(_ batch: FamilyLifecycleObserver.Batch) {
+        for (id, rollout) in batch.rollouts where nodes[id]?.rollout.isEmpty == true {
+            nodes[id]?.rollout = rollout
+        }
+        for (id, observed) in batch.lifecycle.sorted(by: { $0.value.date < $1.value.date }) {
+            guard let node = nodes[id], observed.date > node.lastEventAt else { continue }
             // PostCompact finishes its own visual cycle; don't replay its earlier task start.
             let event = observed.kind == "task_started" ? "ResumeDetected" : (observed.kind == "turn_aborted" ? "Interrupt" : "TaskCompleteFallback")
             if event == "ResumeDetected", observed.turn == node.turn, node.status != "interrupted" { continue }
@@ -279,24 +323,54 @@ final class FamilyStore {
             ingest(["session_id":node.id,"event":event,"status":event == "ResumeDetected" ? "working" : (event == "Interrupt" ? "interrupted" : "success"),
                     "turn_id":observed.turn,"token":"observed-"+observed.kind+observed.turn,"received_at":observed.date.timeIntervalSince1970],now:observed.date)
         }
-        if let value = readJSONDictionary(codexDataHome().appendingPathComponent(".codex-global-state.json")), let unread = codexUnreadIDs(from:value) {
-            for node in nodes.values where node.parent.isEmpty {
-                guard let completedAt = node.resultCompletedAt else { continue }
-                if unread.contains(node.id) { node.unread = !isResultDismissed(node, completedAt: completedAt) }
-                else if now.timeIntervalSince(node.completion ?? .distantPast) > 3 { node.unread = false }
+        guard let unread = batch.unread else { return }
+        for node in nodes.values where node.parent.isEmpty {
+            guard let completedAt = node.resultCompletedAt, completedAt <= batch.startedAt else { continue }
+            let nextUnread = unread.contains(node.id) ? !isResultDismissed(node, completedAt: completedAt)
+                : (batch.startedAt.timeIntervalSince(node.completion ?? .distantPast) <= 3 && node.unread)
+            if nextUnread != node.unread {
+                node.unread = nextUnread
+                treeDirty = true
             }
         }
     }
-    func poll() {
-        if Date().timeIntervalSince(titleRefresh) > 15 {
-            titleRefresh = Date()
+
+    func observeInBackground(onUpdate: @escaping () -> Void) {
+        let now = Date()
+        guard !observationInFlight, let threads = observationInput(at: now) else { return }
+        observationInFlight = true
+        observationQueue.async { [weak self, observer] in
+            let batch = observer.read(threads, at: now)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.observationInFlight = false
+                // Apply hook events first so a background result cannot overwrite a newer event.
+                self.replayNewEvents()
+                self.applyObservations(batch)
+                onUpdate()
+            }
+        }
+    }
+
+    func pollEvents() {
+        replayNewEvents()
+        let now = Date()
+        if now.timeIntervalSince(titleRefresh) > 15 {
+            titleRefresh = now
             for node in roots {
                 let meta = lookupThreadMetadata(node.id)
                 if !meta.title.isEmpty { node.title = meta.title }
             }
         }
-        replayNewEvents()
-        reconcileObservations()
+    }
+
+    // Startup replay and standalone tests own the store until this returns.
+    func poll() {
+        pollEvents()
+        let now = Date()
+        if let threads = observationInput(at: now) {
+            applyObservations(observer.read(threads, at: now))
+        }
         reconcileSelection()
     }
 
@@ -318,6 +392,46 @@ final class FamilyStore {
             // Never replay old celebration on application restart.
             ingest(event, now: when)
         }
+    }
+}
+
+private final class FamilyLifecycleObserver {
+    struct Thread {
+        let id: String
+        let rollout: String
+    }
+
+    struct Batch {
+        let startedAt: Date
+        var rollouts: [String: String] = [:]
+        var lifecycle: [String: ObservedLifecycle] = [:]
+        var unread: Set<String>?
+    }
+
+    private var metadataAttempts: [String: Date] = [:]
+    private var rolloutModifications: [String: Date] = [:]
+
+    func read(_ threads: [Thread], at now: Date) -> Batch {
+        var batch = Batch(startedAt: now)
+        for thread in threads {
+            var rollout = thread.rollout
+            if rollout.isEmpty {
+                guard now.timeIntervalSince(metadataAttempts[thread.id] ?? .distantPast) > 15 else { continue }
+                metadataAttempts[thread.id] = now
+                rollout = lookupThreadMetadata(thread.id).rollout
+                if !rollout.isEmpty { batch.rollouts[thread.id] = rollout }
+            }
+            guard !rollout.isEmpty,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: rollout),
+                  let modified = attributes[.modificationDate] as? Date,
+                  rolloutModifications[thread.id] != modified else { continue }
+            rolloutModifications[thread.id] = modified
+            if let lifecycle = latestLifecycle(at: rollout) { batch.lifecycle[thread.id] = lifecycle }
+        }
+        if let value = readJSONDictionary(codexDataHome().appendingPathComponent(".codex-global-state.json")) {
+            batch.unread = codexUnreadIDs(from: value)
+        }
+        return batch
     }
 }
 

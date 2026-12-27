@@ -1,0 +1,30 @@
+import AppKit
+let id = "GooglePiggy-Settings-100-" + UUID().uuidString
+let storage = UserDefaults(suiteName: id)!
+defer { storage.removePersistentDomain(forName: id) }
+let fresh = PhysicsSettings(defaults: storage)
+precondition(!fresh.enabled)
+fresh.enabled = true
+fresh.set(.gravity, to: 1456)
+fresh.set(.friction, to: 0.75)
+fresh.set(.contactSoftness, to: 0.72)
+fresh.set(.contactSoftness, to: .nan)
+fresh.setCompliantContacts(true)
+fresh.setAutoRightingEnabled(true)
+fresh.setAutoRightingSeconds(.wait, to: 20)
+fresh.setAutoRightingSeconds(.variation, to: 8)
+let reloaded = PhysicsSettings(defaults: storage)
+precondition(reloaded.enabled && reloaded.autoRighting.enabled)
+precondition(reloaded.autoRighting.waitSeconds == 20 && reloaded.autoRighting.variationSeconds == 8)
+precondition(reloaded.parameters.gravity == 1456 && reloaded.parameters.friction == 0.75)
+precondition(reloaded.parameters.compliantContacts && reloaded.parameters.contactSoftness == 0.72)
+reloaded.reset()
+let reset = PhysicsSettings(defaults: storage)
+precondition(reset.enabled && reset.parameters.gravity == PetPhysicsParameters().gravity)
+storage.set(3, forKey: "PetPhysics.autoRighting.wait")
+let old = PhysicsSettings(defaults: storage)
+precondition(old.autoRighting.waitSeconds == 180)
+old.setAutoRightingSeconds(.wait, to: .max)
+old.setAutoRightingSeconds(.variation, to: -1)
+precondition(old.autoRighting.waitSeconds == 999 && old.autoRighting.variationSeconds == 0)
+print("PASS settings defaults, persistence, nonfinite input, migration, reset and ranges")

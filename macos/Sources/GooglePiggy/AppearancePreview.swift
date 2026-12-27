@@ -17,6 +17,7 @@ final class AppearancePreview {
     private var showDialog = false
     private var showTasks = false
     var previewsTasks: Bool { showTasks }
+    var isActive: Bool { showDialog || showTasks }
     var dialogLogicalBounds: NSRect { dialogView.notice.rect.insetBy(dx: -20, dy: -24) }
     private let samples: [FamilyNode] = {
         let working = FamilyNode(id: "appearance-preview-working", parent: "", title: "示例任务：正在处理你的请求")

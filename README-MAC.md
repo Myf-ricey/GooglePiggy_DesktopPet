@@ -1,6 +1,6 @@
 # GooglePiggy Desktop Pet for macOS
 
-这是 GooglePiggy 猪猪桌宠的原生 macOS 版。本文适用于 `0.6.0`。它会陪你
+这是 GooglePiggy 猪猪桌宠的原生 macOS 版。本文适用于 `1.0.0`。它会陪你
 观察 Codex 的工作状态，也会在空闲时悄悄躲到屏幕边缘：
 
 - 呼吸待机、点击躺平、拖动左拱；
@@ -15,12 +15,13 @@
 
 自 `v0.4.0` 起支持：新增多任务状态展示、看书与整理文件动画、随机睡眠和偷吃胡萝卜；切换任务时保留各自的动画进度。Windows 版本不受本次更新影响。
 
-## v0.6.0 更新
+## v1.0.0 换衣间和物理属性
 
-- 右键点击猪猪，打开「物理属性（实验性）」。功能默认关闭，可在同一处调整重力、弹性和地面摩擦。
-- 开启后，猪猪可以被甩出，撞到屏幕边缘会压缩并反弹。停稳后双击身体可以轻跳摆正。
-- 从旧版升级后会显示一次实验功能提示。
-- 完整说明见 [macOS 0.6.0 发布说明](RELEASE-NOTES-v0.6.0-macos.md)。
+- 右键点击猪猪，选择「换衣间」。头部 8 件、脸部 7 件、背部 5 件，可以分别搭配。选择动作查看穿戴效果，调整位置、大小和角度，点「应用」保存。
+- 在对应部位点「导入装扮」。单帧 PNG 最大 5 MB，静态 SVG 最大 1 MB，宽高均不能超过 2048 像素。自定义装扮保存在本机。
+- 右键打开「物理属性」，勾选「开启物理属性」即可抓住猪猪甩出去。新安装默认关闭，升级保留已有选择。
+- 可调节重力、弹性、摩擦和碰撞柔度。停稳后双击让猪猪轻跳摆正，也可以开启「停稳后自动翻正」，设置等待时间和随机波动。
+- 完整变化和预览版升级说明见 [macOS 1.0.0 发布说明](RELEASE-NOTES-v1.0.0-macos.md)。
 
 ## v0.5.7 更新
 
@@ -81,7 +82,7 @@ swiftc -framework AppKit macos/Sources/GooglePiggy/AppSupport.swift macos/Source
   - `GooglePiggy-macos-arm64`：Apple Silicon（M1/M2/M3/M4/M5 等）；
   - `GooglePiggy-macos-x64`：Intel Mac。
 
-[下载 macOS 通用安装包](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v0.6.0-macos)
+[下载 macOS 通用安装包](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v1.0.0-macos)
 
 ## 推荐安装
 

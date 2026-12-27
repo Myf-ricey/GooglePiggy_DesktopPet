@@ -83,6 +83,46 @@ replay.poll()
 assert(replay.children("replay-root").map(\.id) == ["replay-child"])
 print("event replay handles directory creation, unchanged polls and late-published files")
 
+// Hook replay must keep ingesting permissions and lifecycle events during a grab.
+replay.automaticSelectionDeferred = true
+try writeJSONAtomic(event("replay-new", "UserPromptSubmit", "thinking"),
+                    to: replayDirectory.appendingPathComponent("003.json"))
+try writeJSONAtomic(event("replay-new", "PermissionRequest", "permission"),
+                    to: replayDirectory.appendingPathComponent("004.json"))
+try writeJSONAtomic(event("replay-finished", "UserPromptSubmit", "thinking"),
+                    to: replayDirectory.appendingPathComponent("005.json"))
+try writeJSONAtomic(event("replay-finished", "SessionEnd", "idle"),
+                    to: replayDirectory.appendingPathComponent("006.json"))
+replay.poll()
+replay.poll()
+assert(replay.selectedID == "replay-root")
+assert(replay.children("replay-root").map(\.id) == ["replay-child"])
+assert(replay.nodes["replay-new"]?.status == "permission")
+replay.automaticSelectionDeferred = false
+replay.reconcileSelection()
+assert(replay.selectedID == "replay-new")
+
+let idleGrab = FamilyStore()
+idleGrab.selectedID = ""
+idleGrab.automaticSelectionDeferred = true
+idleGrab.ingest(event("first-while-held", "UserPromptSubmit", "thinking"))
+idleGrab.reconcileSelection()
+assert(idleGrab.selectedID.isEmpty)
+idleGrab.automaticSelectionDeferred = false
+idleGrab.reconcileSelection()
+assert(idleGrab.selectedID == "first-while-held")
+
+let expiringFamily = FamilyStore()
+let childEnd = Date()
+expiringFamily.ingest(event("expiry-root", "SubagentStart", "working", agent: "last-child"),
+                      now: childEnd.addingTimeInterval(-1))
+expiringFamily.ingest(event("expiry-root", "SubagentStop", "success", agent: "last-child"), now: childEnd)
+assert(expiringFamily.roots.map(\.id) == ["expiry-root"])
+assert(expiringFamily.children("expiry-root").map(\.id) == ["last-child"])
+expiringFamily.reconcileSelection(now: childEnd.addingTimeInterval(3))
+assert(expiringFamily.children("expiry-root").isEmpty && expiringFamily.roots.isEmpty)
+print("deferred selection retains permissions, ignores completed targets and expires cached children")
+
 let codexHome = replayState.appendingPathComponent("codex")
 setenv("CODEX_HOME", codexHome.path, 1)
 let unreadURL = codexHome.appendingPathComponent(".codex-global-state.json")

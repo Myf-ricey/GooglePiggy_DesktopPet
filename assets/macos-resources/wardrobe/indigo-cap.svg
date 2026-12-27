@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 153" role="img" aria-labelledby="title">
+  <title id="title">靛蓝鸭舌帽</title>
+  <defs>
+    <linearGradient id="dome" x1="18%" y1="3%" x2="89%" y2="90%">
+      <stop stop-color="#626e99"/><stop offset=".58" stop-color="#404e78"/><stop offset="1" stop-color="#293553"/>
+    </linearGradient>
+    <linearGradient id="brim" x1="0%" y1="23%" x2="89%" y2="75%">
+      <stop stop-color="#586588"/><stop offset="1" stop-color="#303d62"/>
+    </linearGradient>
+  </defs>
+  <path d="M38 103C49 51 86 22 132 17c42-4 70 15 83 51 5 12 7 27 7 42-4 11-18 14-34 14-38-1-61-11-98-13Z" fill="url(#dome)" stroke="#25304d" stroke-width="1.9" stroke-linejoin="round"/>
+  <path d="M140 18c33 8 63 41 70 85 1 8-6 14-21 19 14 2 26-1 31-8 3-27-8-54-18-66-16-19-37-31-62-30Z" fill="#273452" opacity=".71"/>
+  <path d="M48 85C58 55 87 27 122 22c-25 10-47 27-63 54-4 7-8 9-11 9Z" fill="#8694bc" opacity=".35"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M132 20C108 34 88 65 81 103m56-83c32 12 53 44 58 100" stroke="#293553" stroke-width="2.3"/>
+    <path d="M136 21C113 36 94 63 87 96m55-72c25 13 44 39 50 76" stroke="#8695ba" stroke-width="1.15" opacity=".62"/>
+    <path d="M133 24c-22 16-36 40-43 63" stroke="#929cc1" stroke-width=".9" stroke-dasharray="1.7 3.3" opacity=".51"/>
+  </g>
+  <ellipse cx="137" cy="18" rx="11" ry="5.2" fill="#35436c" stroke="#283454" stroke-width="1.2"/>
+  <path d="M129 17c3-1.8 8-2.3 12-1.1" fill="none" stroke="#8190bb" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M46 102c-18 9-33 18-40 30-3 5 1 9 8 9 9 1 22-5 30-8 29-10 47-1 76 0 19 1 32-5 43-17-38-12-85-23-117-14Z" fill="#25304e" stroke="#232c44" stroke-width="1.4"/>
+  <path d="M46 99c-18 7-35 17-42 32-3 6 2 9 9 7 12-10 29-13 42-13 24-1 46 12 67 11 20-1 32-9 43-22-40-11-86-24-119-15Z" fill="url(#brim)" stroke="#283450" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M12 132c12-9 28-12 45-12 25 1 47 12 67 11 14 0 25-6 32-14" fill="none" stroke="#8593b5" stroke-width="1.15" stroke-dasharray="3.4 3.1" stroke-linecap="round" opacity=".87"/>
+  <path d="M46 101c32-6 66 1 102 11 22 7 46 10 66 3" fill="none" stroke="#8292b5" stroke-width="1.2" opacity=".56" stroke-linecap="round"/>
+</svg>

@@ -211,6 +211,186 @@ interruptedHop.step(shape: shape, scale: 1, arena: arena, parameters: parameters
 require(!interruptedHop.isHoppingUpright && interruptedHop.angle > 0, "Dragging cancels without snapping upright")
 require(!interruptedHop.canHopUpright, "A moving pet cannot start a new hop")
 
+let bigCollider = PetBodyCollider(shape: shape, scale: 1, mass: 1)
+let smallCollider = PetBodyCollider(shape: shape, scale: PetFamilyGravity.pigletScale, mass: PetFamilyGravity.pigletMass)
+let third = arena.height / 3
+func upwardAttraction(_ separation: Double) -> PhysicsVector {
+    PetFamilyGravity.acceleration(toward: .init(0, separation), screenHeight: arena.height, gravity: parameters.gravity)
+}
+require(upwardAttraction(third).y > parameters.gravity, "At one third of a screen the parent lifts a piglet")
+require(upwardAttraction(third * 1.25).y < parameters.gravity, "Farther away the piglet stays on the ground")
+require(upwardAttraction(third * 0.2).y * smallCollider.mass * 3 < parameters.gravity,
+        "Three piglets' combined attraction cannot lift the parent against screen gravity")
+require(PetFamilyGravity.acceleration(toward: .init(0, 40), screenHeight: arena.height, gravity: 0) == .zero,
+        "Zero screen gravity also disables the attraction")
+
+var small = PetRigidBody(center: .init(650, 20))
+small.standOnFloor(shape: shape, scale: smallCollider.scale, arena: arena)
+for _ in 0..<500 { small.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: parameters, target: nil) }
+require(small.asleep, "A small hull can fall asleep on the same floor")
+let floorY = small.center.y
+for _ in 0..<36 {
+    small.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: parameters, target: nil,
+               attraction: upwardAttraction(third))
+}
+require(!small.asleep && small.center.y > floorY + 1, "The parent can lift a sleeping piglet without a mouse event")
+
+var big = PetRigidBody(center: .init(700, 460))
+var striker = PetRigidBody(center: .init(570, 480))
+striker.velocity = .init(680, 0)
+let startMomentum = striker.velocity * smallCollider.mass
+var struck = false
+var pairDeformed = false
+for _ in 0..<65 {
+    big.step(shape: shape, scale: 1, arena: arena, parameters: noGravity, target: nil)
+    striker.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: noGravity, target: nil)
+    if big.collide(with: &striker, collider: bigCollider, otherCollider: smallCollider, parameters: parameters) {
+        struck = true
+        pairDeformed = pairDeformed || (big.impact != nil && striker.impact != nil)
+        require(hypot((big.velocity + striker.velocity * smallCollider.mass - startMomentum).x,
+                      (big.velocity + striker.velocity * smallCollider.mass - startMomentum).y) < 1e-8,
+                "Each compression step transfers equal and opposite impulses")
+    } else if struck {
+        break
+    }
+}
+require(struck && pairDeformed, "A fast piglet impact starts compression in both sprites")
+require(big.velocity.x > 0 && striker.velocity.x < 400, "A completed contact transfers momentum to the parent")
+require(abs(big.angularVelocity) > 0.1 && abs(striker.angularVelocity) > 0.1,
+        "An off-center pair collision spins both scaled hulls")
+
+var leftPiglet = PetRigidBody(center: .init(620, 450))
+var rightPiglet = PetRigidBody(center: .init(700, 450))
+leftPiglet.velocity.x = 500
+var pigletsTouched = false
+for _ in 0..<90 {
+    leftPiglet.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: noGravity, target: nil)
+    rightPiglet.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: noGravity, target: nil)
+    if leftPiglet.collide(with: &rightPiglet, collider: smallCollider, otherCollider: smallCollider, parameters: parameters) {
+        pigletsTouched = true
+    } else if pigletsTouched {
+        break
+    }
+}
+require(pigletsTouched && rightPiglet.velocity.x > leftPiglet.velocity.x,
+        "Two piglets of equal mass exchange horizontal momentum through compression and rebound")
+
+var smallWall = PetRigidBody(center: .init(arena.maxX - 52, 450))
+smallWall.velocity.x = 800
+var wallImpact = false
+for _ in 0..<20 {
+    smallWall.step(shape: shape, scale: smallCollider.scale, arena: arena, parameters: noGravity, target: nil)
+    wallImpact = wallImpact || smallWall.impact != nil
+}
+require(smallWall.velocity.x < 0 && wallImpact, "The small hull rebounds and deforms at the screen boundary")
+
+// The pig previously lost its spin almost completely in the first rigid solve at this landing angle.
+func spinningDrop(friction: Double) -> (first: PetRigidBody, last: PetRigidBody) {
+    var surface = parameters
+    surface.friction = friction
+    surface.rollingResistance = 0.18
+    let atContact = 160 * Double.pi / 180
+    let spin = -12.0, fall = 450.0, dt = PetRigidBody.timeStep
+    let bottom = shape.vertices.map { physicsRotated($0, by: atContact).y }.min()!
+    var body = PetRigidBody(center: .init(700, -bottom + (fall + surface.gravity * dt) * dt - 0.05))
+    body.angle = atContact - spin * dt
+    body.velocity.y = -fall
+    body.angularVelocity = spin
+    body.step(shape: shape, scale: 1, arena: arena, parameters: surface, target: nil)
+    let first = body
+    for _ in 0..<90 { body.step(shape: shape, scale: 1, arena: arena, parameters: surface, target: nil) }
+    return (first, body)
+}
+let grippyDrop = spinningDrop(friction: 1)
+let smoothDrop = spinningDrop(friction: 0)
+require(grippyDrop.first.velocity.x > 25 && grippyDrop.first.angularVelocity < -5,
+        "Friction transfers spin while the floor contact is still compressing")
+require(grippyDrop.last.center.x - 700 > 20 && smoothDrop.last.center.x == 700,
+        "The former near-vertical bounce now moves sideways only with friction")
+
+let roundPoints = (0..<64).map { i -> [Double] in
+    let a = Double(i) * (2 * .pi / 64)
+    return [410 + 40 * cos(a), 500 + 40 * sin(a)]
+}
+let roundShape = PetCollisionShape(outline: .init(vertices: roundPoints, center: [410, 500], inertia: 800))!
+func roundWallImpact(friction: Double, restitution: Double = 0.55, spin: Double = -12) -> PetRigidBody {
+    var surface = noGravity
+    surface.friction = friction
+    surface.restitution = restitution
+    var body = PetRigidBody(center: .init(arena.maxX - 70, arena.midY))
+    body.velocity.x = 450
+    body.angularVelocity = spin
+    for _ in 0..<55 { body.step(shape: roundShape, scale: 1, arena: arena, parameters: surface, target: nil) }
+    return body
+}
+let grippyWall = roundWallImpact(friction: 1)
+let smoothWall = roundWallImpact(friction: 0)
+let deadWall = roundWallImpact(friction: 0, restitution: 0, spin: 0)
+let elasticWall = roundWallImpact(friction: 0, restitution: 1, spin: 0)
+let mediumWall = roundWallImpact(friction: 0, spin: 0)
+require(grippyWall.velocity.y > 80 && smoothWall.velocity.y == 0,
+        "The same law turns spin into upward motion at a right-hand boundary")
+require(roundWallImpact(friction: 1, spin: 12).velocity.y < -80,
+        "Reversing spin reverses the direction of the wall's tangential transfer")
+require(deadWall.velocity.x >= -1 && mediumWall.velocity.x < -50 && elasticWall.velocity.x < mediumWall.velocity.x,
+        "Higher restitution produces a stronger rebound and zero restitution stays inelastic")
+
+func measureSoftness(_ softness: Double, enabled: Bool = true) -> (depth: Double, squish: Double, rebound: Double) {
+    var surface = noGravity
+    surface.friction = 0
+    surface.compliantContacts = enabled
+    surface.contactSoftness = softness
+    var body = PetRigidBody(center: .init(arena.maxX - 70, arena.midY))
+    body.velocity.x = 620
+    var deepest = 0.0, squish = 0.0
+    for _ in 0..<55 {
+        body.step(shape: roundShape, scale: 1, arena: arena, parameters: surface, target: nil)
+        deepest = max(deepest, body.center.x + 40 - arena.maxX)
+        squish = max(squish, body.impact?.compression(at: 0.018) ?? 0)
+    }
+    return (deepest, squish, body.velocity.x)
+}
+let firm = measureSoftness(0)
+let regular = measureSoftness(0.5)
+let soft = measureSoftness(1)
+let rigid = measureSoftness(1, enabled: false)
+require(firm.depth < regular.depth && regular.depth < soft.depth,
+        "Increasing softness increases contact compression")
+require(firm.squish < regular.squish && regular.squish < soft.squish,
+        "The visible compression follows the material setting")
+require(rigid.depth < 0.001 && rigid.squish == 0 && rigid.rebound < 0,
+        "Switching softness off restores the rigid collision and leaves restitution active")
+
+func spinningPair(friction: Double) -> (PetRigidBody, PetRigidBody) {
+    var surface = noGravity
+    surface.friction = friction
+    let collider = PetBodyCollider(shape: roundShape, scale: 1, mass: 1)
+    var first = PetRigidBody(center: .init(500, 400))
+    var second = PetRigidBody(center: .init(620, 400))
+    first.velocity.x = 450
+    first.angularVelocity = -12
+    var wasInContact = false
+    for _ in 0..<80 {
+        first.step(shape: roundShape, scale: 1, arena: arena, parameters: surface, target: nil)
+        second.step(shape: roundShape, scale: 1, arena: arena, parameters: surface, target: nil)
+        if first.collide(with: &second, collider: collider, otherCollider: collider, parameters: surface) {
+            wasInContact = true
+            require(hypot(first.velocity.x + second.velocity.x - 450, first.velocity.y + second.velocity.y) < 1e-8,
+                    "Pair impulses conserve both components of momentum")
+        } else if wasInContact {
+            return (first, second)
+        }
+    }
+    fatalError("The bodies did not complete their compressed contact")
+}
+let grippyPair = spinningPair(friction: 1)
+let smoothPair = spinningPair(friction: 0)
+require(grippyPair.0.velocity.y - smoothPair.0.velocity.y > 60
+        && grippyPair.1.velocity.y - smoothPair.1.velocity.y < -60,
+        "Spinning bodies exchange opposite tangential speeds through friction")
+print(String(format: "Compliant contacts passed: spinning drop moves %.1f pt in 0.5 s, wall converts spin to %.1f pt/s, pair transfers %.1f pt/s tangentially.",
+    grippyDrop.last.center.x - 700, grippyWall.velocity.y, grippyPair.0.velocity.y - smoothPair.0.velocity.y))
+
 let started = ProcessInfo.processInfo.systemUptime
 for (name, outline) in outlines.sorted(by: { $0.key < $1.key }) {
     let pose = PetCollisionShape(outline: outline)!
@@ -222,7 +402,9 @@ for (name, outline) in outlines.sorted(by: { $0.key < $1.key }) {
             body.angularVelocity = 4
             for _ in 0..<4320 {
                 body.step(shape: pose, scale: scale, arena: arena, parameters: parameters, target: nil)
-                let points = pose.vertices.map { body.center + physicsRotated($0 * scale, by: body.angle) }
+                let collider = PetBodyCollider(shape: pose, scale: scale, mass: 1)
+                let displayedCenter = body.displayedCenter(collider: collider, in: arena)
+                let points = pose.vertices.map { displayedCenter + physicsRotated($0 * scale, by: body.angle) }
                 require(points.allSatisfy { point in
                     point.x >= arena.minX - 0.001 && point.x <= arena.maxX + 0.001
                     && point.y >= arena.minY - 0.001 && point.y <= arena.maxY + 0.001
@@ -235,3 +417,67 @@ for (name, outline) in outlines.sorted(by: { $0.key < $1.key }) {
 }
 let elapsed = ProcessInfo.processInfo.systemUptime - started
 print(String(format: "Physics checks passed. 60 throw-and-settle scenarios in %.3f s.", elapsed))
+
+var autoSettings = PetAutoRightingSettings()
+var autoClock = PetAutoRightingClock()
+require(!autoClock.update(at: 0, settings: autoSettings, settled: true, canStart: true),
+        "Automatic righting is off by default")
+autoSettings.enabled = true
+autoSettings.waitSeconds = 600
+autoSettings.variationSeconds = 180
+var draws = 0
+let choose: (ClosedRange<Double>) -> Double = { range in
+    draws += 1
+    require(range == 420...780, "Variation is symmetric around the configured wait")
+    return 600
+}
+require(!autoClock.update(at: 0, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "A settled pet first starts the automatic timer")
+require(!autoClock.update(at: 599, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "An automatic hop does not start before the sampled deadline")
+require(!autoClock.update(at: 600, settings: autoSettings, settled: true, canStart: false, chooseDelay: choose),
+        "The countdown does not interrupt a grab or a dialog")
+require(autoClock.update(at: 601, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "A due hop can run when the interaction has finished")
+require(draws == 1, "The wait is sampled once for a continuous settled period")
+require(!autoClock.update(at: 602, settings: autoSettings, settled: false, canStart: true, chooseDelay: choose),
+        "A pet in motion cannot start an automatic hop")
+require(!autoClock.update(at: 603, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "The next time the pet comes to rest starts a fresh interval")
+require(draws == 2, "A new rest period samples a fresh wait")
+require(!autoClock.update(at: 900, settings: autoSettings, settled: false, canStart: true, chooseDelay: choose),
+        "Moving again cancels the original deadline")
+require(!autoClock.update(at: 1000, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "A later rest begins a new interval")
+require(!autoClock.update(at: 1203, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "The canceled deadline cannot cause an early hop")
+require(autoClock.update(at: 1600, settings: autoSettings, settled: true, canStart: true, chooseDelay: choose),
+        "The replacement deadline triggers using the new rest time")
+
+autoSettings.waitSeconds = 120
+autoSettings.variationSeconds = 480
+require(autoSettings.delayRange == 0...600, "Variation cannot make the wait negative")
+autoSettings.waitSeconds = 980
+require(autoSettings.delayRange == 500...999, "Variation cannot exceed the allowed maximum")
+autoSettings.waitSeconds = 0
+autoSettings.variationSeconds = 0
+autoClock = PetAutoRightingClock()
+require(autoClock.update(at: 15, settings: autoSettings, settled: true, canStart: true),
+        "Zero wait and zero variation hop on the first settled tick")
+
+var tiltedBody = PetRigidBody(center: .init(700, 0))
+tiltedBody.angle = normalStance
+tiltedBody.center.y = -shape.vertices.map { physicsRotated($0, by: normalStance).y }.min()!
+for _ in 0..<180 {
+    tiltedBody.step(shape: shape, scale: 1, arena: arena, parameters: parameters, target: nil)
+}
+require(tiltedBody.canAutoRight, "A pet resting at a tilt can right itself")
+tiltedBody.grab = .zero
+require(!tiltedBody.canAutoRight, "Even a stationary held pet cannot right itself")
+tiltedBody.grab = nil
+tiltedBody.startUprightHop(shape: shape, scale: 1, arena: arena, gravity: parameters.gravity)
+for _ in 0..<280 {
+    tiltedBody.step(shape: shape, scale: 1, arena: arena, parameters: parameters, target: nil)
+}
+require(tiltedBody.isStandingUpright && !tiltedBody.canAutoRight, "An upright pet does not hop again")
+print("Automatic righting checks passed.")

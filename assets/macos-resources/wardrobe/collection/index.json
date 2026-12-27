@@ -1,0 +1,194 @@
+[
+  {
+    "id": "berry-beret",
+    "slot": "head",
+    "name": "山莓贝雷帽",
+    "file": "collection/berry-beret.png",
+    "fit": {
+      "width": 88,
+      "x": 0,
+      "y": -5,
+      "angle": 3
+    }
+  },
+  {
+    "id": "honey-boater",
+    "slot": "head",
+    "name": "麦田草帽",
+    "file": "collection/honey-boater.png",
+    "fit": {
+      "width": 108,
+      "x": 0,
+      "y": -5,
+      "angle": 4
+    }
+  },
+  {
+    "id": "night-witch",
+    "slot": "head",
+    "name": "暮星巫师帽",
+    "file": "collection/night-witch.png",
+    "fit": {
+      "width": 105,
+      "x": 0,
+      "y": -9,
+      "angle": 2
+    }
+  },
+  {
+    "id": "amber-crown",
+    "slot": "head",
+    "name": "琥珀小王冠",
+    "file": "collection/amber-crown.png",
+    "fit": {
+      "width": 57,
+      "x": 1,
+      "y": -8,
+      "angle": 4
+    }
+  },
+  {
+    "id": "tangerine",
+    "slot": "head",
+    "name": "一颗小橘子",
+    "file": "collection/tangerine.png",
+    "fit": {
+      "width": 35,
+      "x": 0,
+      "y": -12,
+      "angle": 3
+    }
+  },
+  {
+    "id": "tide-sailor",
+    "slot": "head",
+    "name": "潮汐水手帽",
+    "file": "collection/tide-sailor.png",
+    "fit": {
+      "width": 89,
+      "x": 3,
+      "y": -9,
+      "angle": 2
+    }
+  },
+  {
+    "id": "brass-round",
+    "slot": "face",
+    "name": "蜂蜜圆框",
+    "file": "collection/brass-round.png",
+    "fit": {
+      "width": 73,
+      "x": -8,
+      "y": 0,
+      "angle": 9
+    }
+  },
+  {
+    "id": "cherry-hearts",
+    "slot": "face",
+    "name": "樱桃爱心镜",
+    "file": "collection/cherry-hearts.png",
+    "fit": {
+      "width": 76,
+      "x": -8,
+      "y": 0,
+      "angle": 9
+    }
+  },
+  {
+    "id": "sea-goggles",
+    "slot": "face",
+    "name": "海盐泳镜",
+    "file": "collection/sea-goggles.png",
+    "fit": {
+      "width": 77,
+      "x": -8,
+      "y": 0,
+      "angle": 9
+    }
+  },
+  {
+    "id": "mint-cat",
+    "slot": "face",
+    "name": "薄荷猫眼框",
+    "file": "collection/mint-cat.png",
+    "fit": {
+      "width": 81,
+      "x": -8,
+      "y": 0,
+      "angle": 9
+    }
+  },
+  {
+    "id": "caramel-monocle",
+    "slot": "face",
+    "name": "茶金单片镜",
+    "file": "collection/caramel-monocle.png",
+    "fit": {
+      "width": 36,
+      "x": 15,
+      "y": 8,
+      "angle": 0
+    }
+  },
+  {
+    "id": "plum-shades",
+    "slot": "face",
+    "name": "黑莓墨镜",
+    "file": "collection/plum-shades.png",
+    "fit": {
+      "width": 79,
+      "x": -8,
+      "y": 0,
+      "angle": 9
+    }
+  },
+  {
+    "id": "carp-banner",
+    "slot": "back",
+    "name": "鲤鱼风旗",
+    "file": "collection/carp-banner.png",
+    "fit": {
+      "width": 66,
+      "x": -4,
+      "y": -48,
+      "angle": 10
+    }
+  },
+  {
+    "id": "honey-uke",
+    "slot": "back",
+    "name": "蜂蜜尤克里里",
+    "file": "collection/honey-uke.png",
+    "fit": {
+      "width": 52,
+      "x": 0,
+      "y": -22,
+      "angle": -35
+    }
+  },
+  {
+    "id": "daisy-bunch",
+    "slot": "back",
+    "name": "白雏菊花束",
+    "file": "collection/daisy-bunch.png",
+    "fit": {
+      "width": 72,
+      "x": -10,
+      "y": -34,
+      "angle": 26
+    }
+  },
+  {
+    "id": "star-wand",
+    "slot": "back",
+    "name": "流星魔杖",
+    "file": "collection/star-wand.png",
+    "fit": {
+      "width": 60,
+      "x": -13,
+      "y": -26,
+      "angle": 26
+    }
+  }
+]

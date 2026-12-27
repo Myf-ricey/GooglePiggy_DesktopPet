@@ -72,11 +72,66 @@ private struct AnimationManifest: Decodable {
     let animations: [String: AnimationRecord]
 }
 
+private struct FamilyChildVisual: Equatable {
+    let file: String
+    let point: NSPoint
+    let opacity: CGFloat
+    let mirrored: Bool
+}
+
+private struct PetFrameVisual: Equatable {
+    let key: String
+    let file: String?
+    let mirrored: Bool
+    let sleepLayers: [String]
+    let children: [FamilyChildVisual]
+    let extraChildren: Int
+    let celebrating: Bool
+}
+
 private struct VisualSnapshot {
     let transientKey: String?
     let transientOnce: Bool
     let frameIndex: Int
     let successEffectStarted: TimeInterval?
+}
+
+private final class PhysicsPiglet {
+    let id: String
+    let panel: PigletPhysicsPanel
+    let view: PigletPhysicsView
+    var body: PetRigidBody
+    var screen: NSScreen
+    var impact: (hit: PetPhysicsImpact, started: Double)?
+    var autoRightingClock = PetAutoRightingClock()
+
+    init(id: String, body: PetRigidBody, screen: NSScreen, controller: PetController, parent: NSWindow) {
+        self.id = id
+        self.body = body
+        self.screen = screen
+        panel = PigletPhysicsPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                   backing: .buffered, defer: false)
+        view = PigletPhysicsView(id: id, controller: controller)
+        panel.title = "猪猪桌宠 · 小猪"
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = parent.level
+        panel.collectionBehavior = parent.collectionBehavior
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.ignoresMouseEvents = true
+        panel.contentView = view
+    }
+}
+
+private struct PigletGrab {
+    let id: String
+    let start: PhysicsVector
+    let clickCount: Int
+    let canHop: Bool
+    var dragged = false
 }
 
 private final class ImageStore {
@@ -241,6 +296,10 @@ final class TailView: NSView {
 final class PetController: NSObject, NSApplicationDelegate {
     private var manifest: AnimationManifest?
     private var imageStore: ImageStore?
+    private var wardrobe: WardrobeStore?
+    private var wardrobeOriginals: WardrobeOriginalPreview?
+    private var wardrobePanel: WardrobePanel?
+    private var wardrobeBounds: NSRect?
     private var resourceURL: URL?
     private var window: PetPanel?
     private var petView: PetView?
@@ -255,11 +314,13 @@ final class PetController: NSObject, NSApplicationDelegate {
     private lazy var physicsPanel: PhysicsSettingsPanel = {
         let panel = PhysicsSettingsPanel(settings: physicsSettings)
         panel.onChange = { [weak self] in self?.applyPhysicsSettings() }
+        panel.onAutoRightingChange = { [weak self] in self?.resetAutoRightingClocks() }
         return panel
     }()
     private var physicsShapes: [String: PetCollisionShape] = [:]
     private var physicsCanvas = NSRect.zero
     private var physicsBody: PetRigidBody?
+    private var autoRightingClock = PetAutoRightingClock()
     private var physicsPose = ""
     private var physicsScreen: NSScreen?
     private var physicsArena = NSRect.zero
@@ -275,10 +336,42 @@ final class PetController: NSObject, NSApplicationDelegate {
     private var physicsImpact: (hit: PetPhysicsImpact, started: Double)?
     private var physicsSuspendedForDialog = false
     private var physicsMenuOpen = false
+    private var physicsPiglets: [PhysicsPiglet] = []
+    private var pigletGrab: PigletGrab? {
+        didSet {
+            if (oldValue == nil) != (pigletGrab == nil) {
+                families.automaticSelectionDeferred = isHoldingPet
+            }
+        }
+    }
+    private var familyPhysicsPreviewMenu: NSStatusItem?
+    private var previewPigletCount = 3
+    private let previewPiglets = (1...3).map {
+        let node = FamilyNode(id: "preview-piglet-\($0)", parent: "preview-family", title: "小猪 \($0)")
+        node.status = "working"
+        node.active = true
+        node.changed = Date().addingTimeInterval(-Double($0 - 1) * 0.25)
+        return node
+    }
 
     private var physicsEnabled: Bool { physicsTimer != nil }
     private var physicsShape: PetCollisionShape? { physicsShapes[physicsPose] }
     private var isPhysicsTestCopy: Bool { Bundle.main.object(forInfoDictionaryKey: "GooglePiggyPhysicsTestCopy") as? Bool == true }
+    private var isFamilyPhysicsPreview: Bool {
+        isPhysicsTestCopy && Bundle.main.object(forInfoDictionaryKey: "GooglePiggyFamilyPhysicsPreview") as? Bool == true
+    }
+    private var displayedFamilyChildren: [FamilyNode] {
+        if isFamilyPhysicsPreview { return Array(previewPiglets.prefix(previewPigletCount)) }
+        var children = families.children(families.selectedID)
+        if let grab = pigletGrab, let held = families.nodes[grab.id],
+           !children.prefix(3).contains(where: { $0.id == held.id }) {
+            children.removeAll { $0.id == held.id }
+            children.insert(held, at: min(2, children.count))
+        }
+        return children
+    }
+
+    private var isHoldingPet: Bool { mouseDown || pigletGrab != nil }
 
     private var leisure = LeisureRoutine()
     private var leisureTaskTurns: [String: String] = [:]
@@ -287,6 +380,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     private let leisureLayerKeys: Set<String> = ["sleep_body", "sleep_z", "sleep_tail"]
     private var mode = "responsive"
     private var frameIndex = 0
+    private var lastFrameVisual: PetFrameVisual?
     private var transientKey: String?
     private var transientOnce = false
     private var successEffectStarted: TimeInterval?
@@ -323,6 +417,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         let canvas = NSRect(x: 0, y: 0, width: 640, height: 640)
             .union(dialogBounds(NSRect(x: 218, y: -12, width: 384, height: 442)))
             .union(physicsEnabled ? physicsCanvas : .null)
+            .union(wardrobeCanvas())
         let scale = appearance.petScale
         window.setContentSize(NSSize(width: canvas.width * scale, height: canvas.height * scale))
         petView.frame = NSRect(origin: .zero, size: window.frame.size)
@@ -333,6 +428,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         familySelector.configure(scale: appearance.taskScale, color: appearance.taskColor,
                                  opacity: appearance.number("taskOpacity", fallback: 0.9), textColor: appearance.taskTextColor)
         if let shape = physicsShape, let updatedCenter = physicsScreenPoint(shape.pivot) {
+            physicsBody?.cancelEdgeCompression(at: updatedCenter)
             physicsBody?.center = updatedCenter
             physicsBody?.cancelUprightHop()
             physicsBody?.grab = nil
@@ -354,11 +450,92 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         appearancePanel.show()
     }
+    @objc private func showWardrobe(_ sender: NSMenuItem) {
+        guard let wardrobe else { return }
+        if wardrobePanel == nil {
+            let panel = WardrobePanel(store: wardrobe, actions: wardrobeActions()) { [weak self] action, elapsed in
+                self?.wardrobePreviewFrame(action, elapsed: elapsed)
+            }
+            panel.onApply = { [weak self] in
+                guard let self else { return }
+                let bounds = self.wardrobe?.outfitBounds()
+                if bounds != self.wardrobeBounds {
+                    self.wardrobeBounds = bounds
+                    self.applyAppearance()
+                } else {
+                    self.renderCurrent()
+                }
+            }
+            wardrobePanel = panel
+        }
+        wardrobePanel?.show()
+    }
+
+    private func wardrobeActions() -> [WardrobePreviewAction] {
+        guard let manifest else { return [] }
+        let preferred = ["idle", "carrot", "left", "jump", "flat", "question", "reading",
+                         "sleep_entry", "sleep_body", "sleep_tail", "snack", "edge_reveal"]
+        let others = manifest.animations.keys.filter { $0 != "sleep_z" && !preferred.contains($0) }.sorted()
+        return (preferred + others).flatMap { key -> [WardrobePreviewAction] in
+            guard let clip = manifest.animations[key] else { return [] }
+            if key == "left" {
+                return [WardrobePreviewAction(key: key, label: "向左拱动"),
+                        WardrobePreviewAction(key: key, label: "向右拱动", mirrored: true)]
+            }
+            let label = key == "sleep_entry" ? "入睡" : key == "sleep_body" ? "睡觉" : clip.label
+            return [WardrobePreviewAction(key: key, label: label)]
+        }
+    }
+
+    private func wardrobePreviewFrame(_ action: WardrobePreviewAction?, elapsed: TimeInterval) -> WardrobePreviewFrame? {
+        guard let imageStore else { return nil }
+        let key = action?.key ?? "idle"
+        let tailMotion = key == "sleep_tail"
+        let bodyKey = tailMotion ? "sleep_body" : key
+        guard let animation = manifest?.animations[bodyKey], let clip = threadAnimations.clips[bodyKey] else { return nil }
+        let index = clip.frame(elapsed: elapsed)
+        guard animation.frames.indices.contains(index) else { return nil }
+        let record = animation.frames[index]
+        let canvas = NSRect(x: 0, y: 0, width: 640, height: 640)
+        func originalOrDesktop(_ frame: FrameRecord) -> WardrobePreviewLayer? {
+            wardrobeOriginals?.layer(file: frame.file)
+                ?? imageStore.image(relativePath: frame.file).map {
+                    WardrobePreviewLayer(file: frame.file, image: $0, target: canvas)
+                }
+        }
+
+        let body: WardrobePreviewLayer?
+        if let crop = record.visible_bounds, crop.count == 4, ["flat", "idle", "edge_reveal"].contains(bodyKey),
+           let original = wardrobeOriginals?.flatImage(index: bodyKey == "flat" ? index : 0) {
+            let target = NSRect(x: crop[0], y: crop[1], width: crop[2] - crop[0], height: crop[3] - crop[1])
+            body = WardrobePreviewLayer(file: record.file, image: original, target: target)
+        } else {
+            body = originalOrDesktop(record)
+        }
+        guard let body else { return nil }
+        let overlays = bodyKey == "sleep_body"
+            ? [leisureLayer("sleep_tail", elapsed: tailMotion ? elapsed : 0, loop: tailMotion),
+               leisureLayer("sleep_z", elapsed: elapsed)].compactMap { $0.flatMap(originalOrDesktop) }
+            : []
+        return WardrobePreviewFrame(body: body, overlays: overlays, mirrored: action?.mirrored == true)
+    }
+
+    private func wardrobeCanvas() -> NSRect {
+        guard let bounds = wardrobeBounds else { return .null }
+        guard physicsEnabled, let pivot = physicsShapes["upright"]?.pivot else { return bounds }
+        let dx = max(abs(bounds.minX - pivot.x), abs(bounds.maxX - pivot.x))
+        let dy = max(abs(bounds.minY - pivot.y), abs(bounds.maxY - pivot.y))
+        let offset = physicsShapes.values.map { hypot($0.pivot.x - pivot.x, $0.pivot.y - pivot.y) }.max() ?? 0
+        let radius = ceil(hypot(dx, dy) + 2 * offset + 12)
+        return NSRect(x: pivot.x - radius, y: pivot.y - radius, width: 2 * radius, height: 2 * radius)
+    }
+
     private var familyTimer: Timer?
     private var familyPollAt: TimeInterval = 0
     private var familyHoverUntil: TimeInterval = 0
     private var childPositions: [String: NSPoint] = [:]
     private var focusedChildID = ""
+    private var appliedFamilyID = ""
     private var selectedFamilyPayload: [String: Any]?
     private var bridgeToken = ""
     private var bridgeStatus = "idle"
@@ -370,7 +547,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     private let updateChecker = UpdateChecker()
     private let updateInstaller = UpdateInstaller()
     private var updateNotice: UpdateNotice?
-    private var pendingExperimentalPhysicsTip = false
+    private var pendingWardrobeTip = false
     private var updateMouseDown = false
     private var visibleUpdateNotice: UpdateNotice? { permissionRequest == nil ? updateNotice : nil }
     private var permissionRequest: [String: Any]?
@@ -378,7 +555,9 @@ final class PetController: NSObject, NSApplicationDelegate {
     private var permissionButtonDown: String?
     private var permissionBubbleDown = false
 
-    private var mouseDown = false
+    private var mouseDown = false {
+        didSet { families.automaticSelectionDeferred = isHoldingPet }
+    }
     private var dragging = false
     private var nudgeFacesRight = false
     private var nudgeLastCursor: NSPoint?
@@ -484,8 +663,9 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private func familyBodyBounds() -> NSRect {
         var result = currentPetLocalBounds()
+        guard !physicsEnabled else { return result }
         let slots = [NSPoint(x:310,y:575), NSPoint(x:410,y:615), NSPoint(x:510,y:575)]
-        for (i,node) in families.children(families.selectedID).prefix(3).enumerated() {
+        for (i,node) in displayedFamilyChildren.prefix(3).enumerated() {
             let point = childPositions[node.id] ?? slots[i]
             result = result.union(NSRect(x:point.x-44,y:point.y-64,width:88,height:70))
         }
@@ -535,15 +715,19 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         do {
             try loadResources()
-            pendingExperimentalPhysicsTip = ExperimentalPhysicsUpgradeTip.prepare(
+            pendingWardrobeTip = WardrobeUpgradeTip.prepare(
                 previousHeartbeat: readJSONDictionary(heartbeatURL()),
                 appName: appDisplayName, currentVersion: UpdateChecker.currentVersion)
             restartLeisureClock()
             createWindow()
+            if isFamilyPhysicsPreview {
+                physicsSettings.enabled = true
+                configureFamilyPhysicsPreviewMenu()
+            }
             applyPhysicsSettings()
             updateInstaller.canRelaunch = { [weak self] in
                 guard let self else { return false }
-                return !self.loadingFamilyHistory && self.permissionRequest == nil && !self.dragging
+                return !self.loadingFamilyHistory && self.permissionRequest == nil && !self.dragging && self.pigletGrab == nil
                     && !self.families.nodes.values.contains { $0.active && $0.status == "permission" }
             }
             updateInstaller.onChange = { [weak self] event in
@@ -585,14 +769,15 @@ final class PetController: NSObject, NSApplicationDelegate {
                 }
                 self?.refreshFamilyState()
                 self?.updateLeisure()
-                self?.renderCurrent()
+                self?.renderCurrent(ifChanged: true)
             }
             RunLoop.main.add(timer, forMode: .common); familyTimer = timer
             applyBridgePayload(readJSONDictionary(defaultStatusURL()) ?? [:])
             writeHeartbeat(force: true)
             renderCurrent()
             scheduleCurrent()
-            loadFamilyHistory()
+            if isFamilyPhysicsPreview { loadingFamilyHistory = false }
+            else { loadFamilyHistory() }
             if let preview = CommandLine.arguments.firstIndex(of: "--preview-update"), CommandLine.arguments.count > preview+1 {
                 let state = CommandLine.arguments[preview+1]
                 let result: UpdateResult = state == "current" ? .current : state == "error" ? .failed : .available(PiggyRelease(version: "0.5.0", notes: "• 新增启动检查与手动检查更新\n• 发光小灯泡，及时告诉你新版消息\n• 优化猪猪的互动体验", url: URL(string: "https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases")!))
@@ -608,14 +793,15 @@ final class PetController: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // The restored store belongs to this queue until replay finishes.
             let restored = FamilyStore()
+            restored.automaticSelectionDeferred = true
             restored.poll()
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isQuitting else { return }
-                let previousFamily = self.families.selectedID
                 self.families = restored
+                self.families.automaticSelectionDeferred = self.isHoldingPet
                 self.loadingFamilyHistory = false
                 self.familyPollAt = self.leisureNow
-                self.applyFamilyState(previousFamily: previousFamily)
+                self.reconcileFamilyState()
                 self.refreshFamilyState()
                 self.renderCurrent()
                 self.writeHeartbeat(force: true)
@@ -690,6 +876,10 @@ final class PetController: NSObject, NSApplicationDelegate {
         resourceURL = resources
         manifest = decoded
         imageStore = ImageStore(resourceURL: resources)
+        let wardrobe = WardrobeStore(resource: resources, state: defaultStateDirectory())
+        wardrobeBounds = wardrobe.outfitBounds()
+        self.wardrobe = wardrobe
+        wardrobeOriginals = WardrobeOriginalPreview(resource: resources)
         loadPhysicsShapes(from: resources, manifest: decoded)
     }
 
@@ -860,7 +1050,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             )
             result = result.union(dialogBounds(bubbleWithPointer))
         }
-        if !families.children(families.selectedID).isEmpty {
+        if !physicsEnabled, !displayedFamilyChildren.isEmpty {
             result = result.union(NSRect(x: 260, y: 500, width: 305, height: 120))
         }
         return result
@@ -1328,16 +1518,12 @@ final class PetController: NSObject, NSApplicationDelegate {
         return animation.frames.last
     }
 
-    private func drawSleepLayers(in bounds: NSRect) {
+    private func sleepLayerFiles() -> [String] {
         let elapsed = mode == "sleep_entry" ? leisureNow - sleepPreviewEpoch - sleepEntryDuration : leisureNow - leisure.sleepEpoch
         let tailAge = mode == "responsive" ? leisure.tailEpoch.map { leisureNow - $0 } : nil
         let age = tailAge.flatMap { $0 < 1.44 ? $0 : nil } ?? 0
-        for record in [leisureLayer("sleep_tail", elapsed: age, loop: false),
-                       leisureLayer("sleep_z", elapsed: elapsed)].compactMap({ $0 }) {
-            imageStore?.image(relativePath: record.file)?.draw(in: bounds, from: .zero,
-                operation: .sourceOver, fraction: 1, respectFlipped: true,
-                hints: [.interpolation: NSImageInterpolation.none])
-        }
+        return [leisureLayer("sleep_tail", elapsed: age, loop: false),
+                leisureLayer("sleep_z", elapsed: elapsed)].compactMap { $0?.file }
     }
 
     private func positionAppearancePreview() {
@@ -1352,17 +1538,31 @@ final class PetController: NSObject, NSApplicationDelegate {
             realDialogVisible: permissionRequest != nil || visibleUpdateNotice != nil)
     }
 
-    private func renderCurrent() {
-        if pendingExperimentalPhysicsTip && !loadingFamilyHistory && updateNotice == nil
+    private func renderCurrent(ifChanged: Bool = false) {
+        var dialogChanged = false
+        if pendingWardrobeTip && !loadingFamilyHistory && updateNotice == nil
             && permissionRequest == nil && !mouseDown && edgePlacement == nil && edgeTransition == nil {
-            pendingExperimentalPhysicsTip = false
-            ExperimentalPhysicsUpgradeTip.markPresented()
-            updateNotice = .experimentalPhysicsTip()
+            pendingWardrobeTip = false
+            WardrobeUpgradeTip.markPresented()
+            updateNotice = .wardrobeUpgradeTip()
+            dialogChanged = true
             interruptLeisure()
             familySelector.panel.orderOut(nil)
         }
         keepUpdateVisible()
-        positionAppearancePreview()
+        if appearancePreview.isActive { positionAppearancePreview() }
+        let key = currentKey
+        let children = displayedFamilyChildren
+        let celebrating = key == "jump" && (successEffectStarted.map { leisureNow - $0 <= successEffectDuration } ?? false)
+        let visual = PetFrameVisual(
+            key: key, file: currentFrameRecord()?.file, mirrored: key == "left" && nudgeFacesRight,
+            sleepLayers: key == "sleep_body" && (mode == "responsive" || mode == "sleep_entry") ? sleepLayerFiles() : [],
+            children: physicsEnabled ? [] : familyChildVisuals(children.prefix(3)),
+            extraChildren: max(0, children.count - 3), celebrating: celebrating
+        )
+        let animatedDecoration = visibleUpdateNotice?.release != nil
+        guard !ifChanged || dialogChanged || celebrating || animatedDecoration || visual != lastFrameVisual else { return }
+        lastFrameVisual = visual
         petView?.needsDisplay = true
     }
 
@@ -1400,7 +1600,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             return
         }
         if threadAnimationPosition != nil {
-            _ = currentFrameRecord();renderCurrent();scheduleCurrent();return
+            _ = currentFrameRecord();renderCurrent(ifChanged: true);scheduleCurrent();return
         }
         frameIndex += 1
         if frameIndex >= animation.frames.count, mode == "responsive", transientKey == nil {
@@ -1436,7 +1636,7 @@ final class PetController: NSObject, NSApplicationDelegate {
                 successEffectStarted = nil
             }
         }
-        renderCurrent()
+        renderCurrent(ifChanged: true)
         scheduleCurrent()
     }
 
@@ -1480,6 +1680,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func clearPermissionRequest() -> Bool {
+        guard permissionRequest != nil else { return false }
         let previousKey = currentKey
         permissionRequest = nil
         permissionRequestID = ""
@@ -1504,32 +1705,31 @@ final class PetController: NSObject, NSApplicationDelegate {
         return Date() >= expiry
     }
 
-    private func syncPermissionRequest(_ payload: [String: Any]) -> Bool {
-        let requestID = payload["permission_request_id"] as? String ?? ""
-        guard !requestID.isEmpty else {
-            return clearPermissionRequest()
-        }
-        let responseURL = permissionDirectoryURL()
-            .appendingPathComponent("\(requestID).response.json")
-        if FileManager.default.fileExists(atPath: responseURL.path) {
-            return clearPermissionRequest()
-        }
-        let requestURL = permissionDirectoryURL()
-            .appendingPathComponent("\(requestID).request.json")
-        guard
-            let request = readJSONDictionary(requestURL),
-            !permissionRequestExpired(request)
-        else {
-            return clearPermissionRequest()
-        }
+    private func pendingPermission(id: String) -> [String: Any]? {
+        guard !id.isEmpty else { return nil }
+        let directory = permissionDirectoryURL()
+        let response = directory.appendingPathComponent("\(id).response.json")
+        guard !FileManager.default.fileExists(atPath: response.path),
+              let request = readJSONDictionary(directory.appendingPathComponent("\(id).request.json")),
+              !permissionRequestExpired(request) else { return nil }
+        return request
+    }
+
+    @discardableResult
+    private func showPermission(_ request: [String: Any], id: String) -> Bool {
+        guard permissionRequestID != id else { return false }
         let previousKey = currentKey
-        interruptLeisure()
+        permissionButtonDown = nil
+        permissionBubbleDown = false
         permissionRequest = request
-        permissionRequestID = requestID
-        bridgeStatus = "idle"
-        transientKey = nil
-        transientOnce = false
-        successEffectStarted = nil
+        permissionRequestID = id
+        if !isHoldingPet {
+            interruptLeisure()
+            bridgeStatus = "idle"
+            transientKey = nil
+            transientOnce = false
+            successEffectStarted = nil
+        }
         if previousKey != currentKey
             || frameIndex >= (currentAnimation?.frames.count ?? 0)
         {
@@ -1552,8 +1752,9 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         if status == "permission" {
             bridgeToken = token
-            if statusAge() <= permissionStaleInterval {
-                return syncPermissionRequest(payload)
+            let id = payload["permission_request_id"] as? String ?? ""
+            if statusAge() <= permissionStaleInterval, let request = pendingPermission(id: id) {
+                return showPermission(request, id: id)
             }
             _ = clearPermissionRequest()
             return setBridgeStatus("idle")
@@ -1598,8 +1799,9 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func pollBridge(force: Bool = false) -> Bool {
-        if dragging {
-            return false
+        guard !dragging else { return false }
+        if let payload = selectedFamilyPayload {
+            return force && !showFamilyPermission() && applyBridgePayload(payload)
         }
         let now = ProcessInfo.processInfo.systemUptime
         if !force, now - lastStatusPoll < statusPollInterval {
@@ -1607,7 +1809,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         lastStatusPoll = now
         let visualChanged = applyBridgePayload(
-            selectedFamilyPayload ?? readJSONDictionary(defaultStatusURL()) ?? [:]
+            readJSONDictionary(defaultStatusURL()) ?? [:]
         )
         let startedReveal = revealForActivityIfNeeded()
         return visualChanged || startedReveal
@@ -1631,13 +1833,13 @@ final class PetController: NSObject, NSApplicationDelegate {
             "packing_cycle": packingCycle,
             "bridge_status": bridgeStatus,
             "nudge_facing": nudgeFacesRight ? "right" : "left",
-            "family_tail_count": 1 + min(3, families.children(families.selectedID).count),
+            "family_tail_count": 1 + min(3, displayedFamilyChildren.count),
             "paused_children": families.children(families.selectedID).filter { families.childIsPaused($0) }.map { $0.id },
             "unread_families": families.roots.filter { $0.unread }.map { $0.id },
             "hidden_work_tokens": Array(hiddenWorkTokens).sorted(),
             "selected_family": families.selectedID,
             "families": families.roots.map { $0.id },
-            "children": families.children(families.selectedID).map { $0.id },
+            "children": displayedFamilyChildren.map(\.id),
             "leisure_phase": leisure.phase.rawValue,
             "sleep_in_seconds": max(0, leisure.deadline - now),
             "snack_in_seconds": leisure.snackTimes.map { max(0,$0-now) },
@@ -1655,6 +1857,12 @@ final class PetController: NSObject, NSApplicationDelegate {
             heartbeat["window_visible"] = window.isVisible
         }
         heartbeat["physics_enabled"] = physicsEnabled
+        if isPhysicsTestCopy {
+            heartbeat["physics_piglets"] = physicsPiglets.map {
+                ["id": $0.id, "center": [$0.body.center.x, $0.body.center.y], "angle": $0.body.angle,
+                 "velocity": [$0.body.velocity.x, $0.body.velocity.y], "visible": $0.panel.isVisible]
+            }
+        }
         if isPhysicsTestCopy, let trace = physicsTrackpadDrag.latestRelease, let source = trace.releaseSource {
             var timing: [String: Any] = [
                 "release": source.rawValue,
@@ -1701,8 +1909,8 @@ final class PetController: NSObject, NSApplicationDelegate {
     func drawCurrentFrame(in bounds: NSRect) {
         let bounds = NSRect(x: 0, y: 0, width: 640, height: 640)
         guard
-            let record = currentFrameRecord(),
-            let image = imageStore?.image(relativePath: record.file)
+            let visual = lastFrameVisual, let file = visual.file,
+            let image = imageStore?.image(relativePath: file)
         else {
             return
         }
@@ -1710,12 +1918,14 @@ final class PetController: NSObject, NSApplicationDelegate {
         physicsSquashTransform()?.concat()
         physicsDrawTransform()?.concat()
         NSGraphicsContext.saveGraphicsState()
-        if currentKey == "left", nudgeFacesRight {
+        if visual.mirrored {
             let transform = NSAffineTransform()
             transform.translateX(by: 820, yBy: 0)
             transform.scaleX(by: -1, yBy: 1)
             transform.concat()
         }
+        let dressed = wardrobe.flatMap { $0.isWearingAccessories ? $0 : nil }
+        if let dressed { dressed.drawBehind(frame: file, outfit: dressed.outfit) }
         image.draw(
             in: bounds,
             from: .zero,
@@ -1724,13 +1934,22 @@ final class PetController: NSObject, NSApplicationDelegate {
             respectFlipped: true,
             hints: [.interpolation: NSImageInterpolation.none]
         )
+        if let dressed { dressed.drawInFront(frame: file, body: image, outfit: dressed.outfit) }
         NSGraphicsContext.restoreGraphicsState()
-        if currentKey == "sleep_body", mode == "responsive" || mode == "sleep_entry" { drawSleepLayers(in: bounds) }
-        if currentKey == "jump", successEffectStarted != nil {
+        for file in visual.sleepLayers {
+            imageStore?.image(relativePath: file)?.draw(in: bounds, from: .zero, operation: .sourceOver,
+                fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none])
+        }
+        if visual.celebrating {
             drawSuccessEffects()
         }
         NSGraphicsContext.restoreGraphicsState()
         drawFamilyChildren()
+        let extra = visual.extraChildren
+        if extra > 0 {
+            ("+\(extra)" as NSString).draw(at: NSPoint(x: 548, y: physicsEnabled ? 535 : 565),
+                                          withAttributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.gray])
+        }
         if let notice = visibleUpdateNotice {
             NSGraphicsContext.saveGraphicsState()
             physicsDrawTransform()?.concat()
@@ -1746,19 +1965,21 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func refreshFamilyState(force: Bool = false) {
-        guard !loadingFamilyHistory else { return }
+        guard !loadingFamilyHistory, !isFamilyPhysicsPreview else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if force || now-familyPollAt > 0.20 {
             familyPollAt = now
-            let previousFamily = families.selectedID
-            families.poll()
-            applyFamilyState(previousFamily: previousFamily)
+            families.pollEvents()
+            reconcileFamilyState()
+            families.observeInBackground { [weak self] in
+                guard let self, !self.isQuitting else { return }
+                self.reconcileFamilyState()
+            }
         }
-        let nodes = families.roots
-        familySelector.update(nodes, selected: families.selectedID,
-            counts: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, families.children($0.id).count) }))
-        guard let window, edgePlacement == nil, edgeTransition == nil else {
-            familySelector.panel.orderOut(nil); return
+        guard let window, edgePlacement == nil, edgeTransition == nil,
+              permissionRequest == nil, visibleUpdateNotice == nil, !appearancePreview.previewsTasks else {
+            if familySelector.panel.isVisible { familySelector.panel.orderOut(nil) }
+            return
         }
         // Position is anchored to the first idle pose, not the animated frame.
         // Keep hover coverage separate so feet and extended poses remain usable.
@@ -1768,19 +1989,47 @@ final class PetController: NSObject, NSApplicationDelegate {
         let hover = currentPetLocalBounds().union(anchor).insetBy(dx:-8,dy:-8)
         guard let anchorScreen = screenBounds(for:anchor),
             let headScreen = screenBounds(for:hover) else { return }
-        let screen = window.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
-        let size = familySelector.panel.frame.size
-        let origin = familySelectorOrigin(anchor: anchorScreen, size: size, screen: screen, gap: appearance.taskGap)
-        familySelector.panel.setFrameOrigin(origin)
         let mouse = NSEvent.mouseLocation
-        let corridor = headScreen.union(familySelector.panel.frame)
-        if visibleUpdateNotice != nil || appearancePreview.previewsTasks { familySelector.panel.orderOut(nil); return }
-        if headScreen.contains(mouse) || (familySelector.panel.isVisible && corridor.contains(mouse)) {
-            familyHoverUntil = now+0.4; familySelector.panel.orderFrontRegardless()
+        let overPet = headScreen.contains(mouse)
+        let visible = familySelector.panel.isVisible
+        guard visible || overPet, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let nodes = families.roots
+        familySelector.update(nodes, selected: families.selectedID,
+            counts: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, families.children($0.id).count) }))
+        let origin = familySelectorOrigin(anchor: anchorScreen, size: familySelector.panel.frame.size,
+                                          screen: screen, gap: appearance.taskGap)
+        if origin != familySelector.panel.frame.origin { familySelector.panel.setFrameOrigin(origin) }
+        if overPet || (visible && headScreen.union(familySelector.panel.frame).contains(mouse)) {
+            familyHoverUntil = now + 0.4
+            if !visible { familySelector.panel.orderFrontRegardless() }
         } else if now > familyHoverUntil { familySelector.panel.orderOut(nil) }
     }
 
-    private func applyFamilyState(previousFamily: String) {
+    private func reconcileFamilyState() {
+        families.reconcileSelection()
+        applyFamilyState()
+    }
+
+    private func showFamilyPermission() -> Bool {
+        let now = Date()
+        let candidates = families.nodes.values.filter {
+            $0.active && $0.status == "permission" && now.timeIntervalSince($0.lastEventAt) <= permissionStaleInterval
+        }.sorted { $0.lastEventAt < $1.lastEventAt }
+        // Keep a displayed request stable until it is answered or expires.
+        let preferred = candidates.first { ($0.payload["permission_request_id"] as? String) == permissionRequestID }
+        let focused = candidates.first { $0.id == focusedChildID }
+        let selected = candidates.first { $0.id == families.selectedID }
+        var tried = Set<String>()
+        for node in [preferred, focused, selected].compactMap({ $0 }) + candidates {
+            guard let id = node.payload["permission_request_id"] as? String, tried.insert(id).inserted,
+                  let request = pendingPermission(id: id) else { continue }
+            showPermission(request, id: id)
+            return true
+        }
+        return false
+    }
+
+    private func applyFamilyState() {
         // Auto-selection of another running task must not steal the hidden
         // task's completion or replace its celebration during the reveal.
         if let family = hiddenTaskFamily, !family.isEmpty,
@@ -1791,7 +2040,8 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         observeNewTasks()
         syncThreadAnimations()
-        if families.selectedID != previousFamily {
+        if families.selectedID != appliedFamilyID {
+            appliedFamilyID = families.selectedID
             focusedChildID = ""; bridgeToken = ""; transientKey = nil
             transientOnce = false; successEffectStarted = nil; frameIndex = 0
         }
@@ -1802,52 +2052,80 @@ final class PetController: NSObject, NSApplicationDelegate {
             selectedFamilyPayload = ["status":"working", "token":"family-children-working-"+node.id,
                 "session_id":node.id,"received_at":Date().timeIntervalSince1970]
         }
-        if !dragging, let payload = selectedFamilyPayload { _ = applyBridgePayload(payload) }
+        if !showFamilyPermission(), let payload = selectedFamilyPayload {
+            _ = clearPermissionRequest()
+            if !dragging { _ = applyBridgePayload(payload) }
+        }
         _ = revealForActivityIfNeeded()
         if edgePlacement != nil && edgeTransition == nil { updateFamilyTailFrame() }
     }
 
-    private func drawFamilyChildren() {
-        let nodes = Array(families.children(families.selectedID).prefix(3))
+    private func childFrame(_ node: FamilyNode, dragging: Bool, holding: Bool = false, at now: Double, date: Date)
+        -> (frame: FrameRecord, opacity: CGFloat, mirrored: Bool)? {
+        let completion = holding ? nil : node.completion
+        let revealElapsed = familyRevealStarted.map { now - $0 }
+        let revealing = !physicsEnabled && (revealElapsed.map { $0 < 0.855 } ?? false)
+        let key: String
+        if dragging { key = "left" }
+        else if revealing { key = "edge_reveal" }
+        else if families.childIsPaused(node) { key = "idle" }
+        else if completion != nil { key = "jump" }
+        else if ["permission", "error"].contains(node.status) { key = "question" }
+        else { key = "carrot" }
+        guard let animation = manifest?.animations[key], !animation.frames.isEmpty else { return nil }
+        let elapsed = dragging ? now - dragAnimationStarted
+            : (revealing ? (revealElapsed ?? 0) : max(0, date.timeIntervalSince(completion ?? node.changed)))
+        let duration = Double(animation.frames.reduce(0) { $0 + $1.duration_ms }) / 1000
+        guard duration > 0 else { return nil }
+        let animationElapsed = key == "carrot" ? elapsed * 1.25 : elapsed
+        var time = (completion != nil || key == "question") ? min(animationElapsed, max(0, duration - 0.001))
+            : animationElapsed.truncatingRemainder(dividingBy: duration)
+        var frame = animation.frames.last!
+        for candidate in animation.frames {
+            let duration = Double(candidate.duration_ms) / 1000
+            if time < duration { frame = candidate; break }
+            time -= duration
+        }
+        let opacity = (dragging || revealing || completion == nil) ? 1 : min(1, max(0, (duration + 0.4 - elapsed) / 0.4))
+        return (frame, CGFloat(opacity), dragging && Int(elapsed / max(0.02, duration)) % 2 == 1)
+    }
+
+    private func familyChildVisuals(_ nodes: ArraySlice<FamilyNode>) -> [FamilyChildVisual] {
+        if childPositions.count > nodes.count {
+            let ids = Set(nodes.map(\.id))
+            childPositions = childPositions.filter { ids.contains($0.key) }
+        }
         let slots = [NSPoint(x: 310, y: 575), NSPoint(x: 410, y: 615), NSPoint(x: 510, y: 575)]
-        for (index, node) in nodes.enumerated() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let date = Date()
+        return nodes.enumerated().compactMap { index, node in
             let target = slots[index], old = childPositions[node.id] ?? target
-            let point = NSPoint(x: old.x+(target.x-old.x)*0.14, y: old.y+(target.y-old.y)*0.14)
+            let point = hypot(target.x - old.x, target.y - old.y) < 0.05 ? target
+                : NSPoint(x: old.x + (target.x - old.x) * 0.14, y: old.y + (target.y - old.y) * 0.14)
             childPositions[node.id] = point
-            let key: String
-            let revealElapsed = familyRevealStarted.map { ProcessInfo.processInfo.systemUptime-$0 }
-            let revealing = revealElapsed.map { $0 < 0.855 } ?? false
-            if dragging { key = "left" }
-            else if revealing { key = "edge_reveal" }
-            else if families.childIsPaused(node) { key = "idle" }
-            else if node.completion != nil { key = "jump" }
-            else if ["permission", "error"].contains(node.status) { key = "question" }
-            else { key = "carrot" }
-            guard let animation = manifest?.animations[key], !animation.frames.isEmpty else { continue }
-            let elapsed = dragging ? ProcessInfo.processInfo.systemUptime-dragAnimationStarted
-                : (revealing ? (revealElapsed ?? 0) : max(0, Date().timeIntervalSince(node.completion ?? node.changed)))
-            let duration = Double(animation.frames.reduce(0) { $0+$1.duration_ms })/1000
-            let animationElapsed = key == "carrot" ? elapsed * 1.25 : elapsed
-            var time = (node.completion != nil || key == "question") ? min(animationElapsed, max(0,duration-0.001)) : animationElapsed.truncatingRemainder(dividingBy: duration)
-            var frame = animation.frames.last!
-            for f in animation.frames { if time < Double(f.duration_ms)/1000 { frame = f; break }; time -= Double(f.duration_ms)/1000 }
-            let opacity = (dragging || revealing || node.completion == nil) ? 1 : min(1, max(0, (duration+0.4-elapsed)/0.4))
-            let scale: CGFloat = 0.48
+            guard let sample = childFrame(node, dragging: dragging, at: now, date: date) else { return nil }
+            return FamilyChildVisual(file: sample.frame.file, point: point, opacity: sample.opacity, mirrored: sample.mirrored)
+        }
+    }
+
+    private func drawFamilyChildren() {
+        guard !physicsEnabled, let children = lastFrameVisual?.children else { return }
+        let scale: CGFloat = 0.48
+        for sample in children {
+            let point = sample.point
             NSGraphicsContext.saveGraphicsState()
             let squeeze = NSAffineTransform()
             squeeze.translateX(by:point.x,yBy:0); squeeze.scaleX(by:0.85,yBy:1); squeeze.translateX(by:-point.x,yBy:0); squeeze.concat()
-            if dragging && Int(elapsed / max(0.02,duration)) % 2 == 1 {
+            if sample.mirrored {
                 let mirror = NSAffineTransform(); mirror.translateX(by: point.x*2, yBy: 0)
                 mirror.scaleX(by: -1, yBy: 1); mirror.concat()
             }
-            imageStore?.image(relativePath: frame.file)?.draw(
+            imageStore?.image(relativePath: sample.file)?.draw(
                 in: NSRect(x: point.x-410*scale, y: point.y-570*scale, width: 640*scale, height: 640*scale),
-                from: .zero, operation: .sourceOver, fraction: opacity, respectFlipped: true,
+                from: .zero, operation: .sourceOver, fraction: sample.opacity, respectFlipped: true,
                 hints: [.interpolation: NSImageInterpolation.high])
             NSGraphicsContext.restoreGraphicsState()
         }
-        let extra = families.children(families.selectedID).count-3
-        if extra > 0 { ("+\(extra)" as NSString).draw(at: NSPoint(x: 548, y: 565), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.gray]) }
     }
 
     private func currentFamilyTailRects() -> [NSRect] {
@@ -2064,7 +2342,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             notice.pressed = notice.buttons.first(where: { $0.value.contains(dialogPoint) })?.key
             renderCurrent(); return
         }
-        for node in families.children(families.selectedID).prefix(3) {
+        for node in (physicsEnabled ? [] : displayedFamilyChildren.prefix(3)) {
             if let center = childPositions[node.id], NSRect(x: center.x-45, y: center.y-70, width: 90, height: 76).contains(point), node.status == "permission" {
                 focusedChildID = node.id; bridgeToken = ""; refreshFamilyState(force: true); return
             }
@@ -2200,6 +2478,12 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     func handleHardwareTrackpadLift(at timestamp: Double) {
+        if let pigletGrab {
+            if pigletGrab.dragged, physicsTrackpadDrag.hardwareLift(at: timestamp) {
+                finishPigletDrag(timestamp: timestamp, source: .trackpadContacts)
+            }
+            return
+        }
         guard physicsEnabled, mouseDown, dragging, physicsBody?.grab != nil,
               physicsTrackpadDrag.hardwareLift(at: timestamp) else { return }
         finishPetDrag(cursor: nil, timestamp: timestamp, source: .trackpadContacts)
@@ -2215,7 +2499,9 @@ final class PetController: NSObject, NSApplicationDelegate {
     func handleTrackpadContacts(_ count: Int, ended: Bool, at timestamp: Double) {
         guard physicsEnabled else { return }
         let lifted = physicsTrackpadDrag.contacts(count, ended: ended, at: timestamp)
-        if lifted, mouseDown, dragging, physicsBody?.grab != nil {
+        if lifted, pigletGrab?.dragged == true {
+            finishPigletDrag(timestamp: timestamp, source: .touchEnded)
+        } else if lifted, mouseDown, dragging, physicsBody?.grab != nil {
             finishPetDrag(cursor: nil, timestamp: timestamp, source: .touchEnded)
         }
     }
@@ -2295,6 +2581,10 @@ final class PetController: NSObject, NSApplicationDelegate {
             transientOnce = previous.transientOnce
             frameIndex = previous.frameIndex
             successEffectStarted = previous.successEffectStarted
+        }
+        let previousFamily = families.selectedID
+        refreshFamilyState(force: true)
+        if wasDragging, previous != nil {
             _ = pollBridge(force: true)
             renderCurrent()
             scheduleCurrent()
@@ -2302,6 +2592,8 @@ final class PetController: NSObject, NSApplicationDelegate {
             // Keep the original deadline while dragging; release immediately
             // starts a due sleep entry unless higher-priority work still owns it.
             updateLeisure()
+        } else if previousFamily != families.selectedID || permissionRequest != nil {
+            return
         } else if canHop, clickCount == 2, startUprightHop() {
             return
         } else if canHop, clickCount == 1 {
@@ -2319,7 +2611,14 @@ final class PetController: NSObject, NSApplicationDelegate {
     private func startUprightHop() -> Bool {
         guard let shape = physicsShape, !physicsArena.isEmpty,
               var body = physicsBody else { return false }
+        beginPetUprightHop(&body, shape: shape)
+        physicsBody = body
+        return true
+    }
+
+    private func beginPetUprightHop(_ body: inout PetRigidBody, shape: PetCollisionShape) {
         physicsImpact = nil
+        autoRightingClock = PetAutoRightingClock()
         let protectedHeight: ClosedRange<Double>?
         if (permissionRequest != nil || visibleUpdateNotice != nil),
            let screen = physicsScreen, let pivot = physicsScreenPoint(shape.pivot),
@@ -2333,8 +2632,6 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         body.startUprightHop(shape: shape, scale: appearance.petScale, arena: physicsArena,
                              gravity: physicsSettings.parameters.gravity, protectedHeight: protectedHeight)
-        physicsBody = body
-        return true
     }
 
     private func performPetClick(canPlayFlat: Bool) {
@@ -2423,7 +2720,11 @@ final class PetController: NSObject, NSApplicationDelegate {
         let appearanceItem = NSMenuItem(title: "外观…", action: #selector(showAppearance(_:)), keyEquivalent: "")
         appearanceItem.target = self
         menu.addItem(appearanceItem)
-        let physics = NSMenuItem(title: "物理属性（实验性）", action: #selector(showPhysicsSettings(_:)), keyEquivalent: "")
+        let wardrobeItem = NSMenuItem(title: "换衣间…", action: #selector(showWardrobe(_:)), keyEquivalent: "")
+        wardrobeItem.target = self
+        wardrobeItem.isEnabled = wardrobe != nil
+        menu.addItem(wardrobeItem)
+        let physics = NSMenuItem(title: "物理属性", action: #selector(showPhysicsSettings(_:)), keyEquivalent: "")
         physics.target = self
         physics.isEnabled = !physicsShapes.isEmpty
         menu.addItem(physics)
@@ -2516,10 +2817,16 @@ final class PetController: NSObject, NSApplicationDelegate {
         physicsPanel.show()
     }
 
+    private func resetAutoRightingClocks() {
+        autoRightingClock = PetAutoRightingClock()
+        physicsPiglets.forEach { $0.autoRightingClock = PetAutoRightingClock() }
+    }
+
     private func applyPhysicsSettings() {
         let enabled = physicsSettings.enabled && !physicsShapes.isEmpty
         guard enabled != physicsEnabled else {
             physicsBody?.wake()
+            physicsPiglets.forEach { $0.body.wake() }
             return
         }
         pendingPetClick?.invalidate()
@@ -2529,11 +2836,15 @@ final class PetController: NSObject, NSApplicationDelegate {
         petView?.wantsRestingTouches = enabled
         window?.level = enabled ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1) : .floating
         physicsTarget = nil
+        pigletGrab = nil
+        physicsPiglets.forEach { $0.panel.close() }
+        physicsPiglets.removeAll()
         physicsPointerMotion = PetPointerMotion()
         stopTrackpadObservation()
         physicsTrackpadDrag = PetTrackpadDrag()
         contactObservation = nil
         physicsImpact = nil
+        autoRightingClock = PetAutoRightingClock()
         physicsBody = nil
         physicsPose = ""
         physicsScreen = nil
@@ -2570,16 +2881,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         guard let impact = physicsImpact, let pivot = physicsShape?.pivot else { return nil }
         let compression = impact.hit.compression(at: ProcessInfo.processInfo.systemUptime - impact.started)
         guard compression > 0 else { return nil }
-        let scale = Double(appearance.petScale)
-        let anchor = pivot + PhysicsVector(impact.hit.arm.x, -impact.hit.arm.y) / scale
-        let axis = atan2(-impact.hit.normal.y, impact.hit.normal.x)
-        let transform = NSAffineTransform()
-        transform.translateX(by: anchor.x, yBy: anchor.y)
-        transform.rotate(byRadians: axis)
-        transform.scaleX(by: 1 - compression, yBy: 1 + compression * 0.52)
-        transform.rotate(byRadians: -axis)
-        transform.translateX(by: -anchor.x, yBy: -anchor.y)
-        return transform
+        return petPhysicsSquash(impact.hit, compression: compression, pivot: pivot, scale: appearance.petScale)
     }
 
     private func physicsScreenPoint(_ pivot: PhysicsVector) -> PhysicsVector? {
@@ -2627,15 +2929,19 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
 
     private func beginPhysicsGrab(at cursor: NSPoint, timestamp: Double) -> Bool {
+        guard pigletGrab == nil else { return false }
         let scale = Double(appearance.petScale)
         updatePhysicsShape(scale: scale)
         guard var body = physicsBody, let shape = physicsShape else { return false }
         if physicsSuspendedForDialog, let visibleCenter = physicsScreenPoint(shape.pivot) { body.center = visibleCenter }
         let target = PhysicsVector(cursor.x, cursor.y)
-        let local = physicsRotated(target - body.center, by: -body.angle)
+        let collider = PetBodyCollider(shape: shape, scale: scale, mass: 1)
+        let visibleCenter = body.displayedCenter(collider: collider, in: physicsArena)
+        let local = physicsRotated(target - visibleCenter, by: -body.angle)
         let logical = NSPoint(x: shape.pivot.x + local.x / scale, y: shape.pivot.y - local.y / scale)
         guard shape.contains(local, scale: scale) || currentUnrotatedPetBounds().contains(logical) else { return false }
         dragCanHopUpright = body.canHopUpright || (physicsSuspendedForDialog && !body.isHoppingUpright)
+        body.cancelEdgeCompression(at: visibleCenter)
         body.cancelUprightHop()
         body.grab = local
         physicsTarget = target
@@ -2645,28 +2951,197 @@ final class PetController: NSObject, NSApplicationDelegate {
         return true
     }
 
+    private func configureFamilyPhysicsPreviewMenu() {
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "猪猪测试"
+        let menu = NSMenu(title: "猪猪测试")
+        for count in 1...3 {
+            let item = NSMenuItem(title: "\(count) 个子代理", action: #selector(selectPreviewPigletCount(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.tag = count
+            item.state = count == previewPigletCount ? .on : .off
+            menu.addItem(item)
+        }
+        statusItem.menu = menu
+        familyPhysicsPreviewMenu = statusItem
+    }
+
+    @objc private func selectPreviewPigletCount(_ sender: NSMenuItem) {
+        guard isFamilyPhysicsPreview, (1...3).contains(sender.tag) else { return }
+        previewPigletCount = sender.tag
+        for item in sender.menu?.items ?? [] { item.state = item.tag == previewPigletCount ? .on : .off }
+        if !physicsEnabled {
+            physicsSettings.enabled = true
+            applyPhysicsSettings()
+        }
+        advancePhysics()
+        renderCurrent()
+        writeHeartbeat(force: true)
+    }
+
+    private func physicsBounds(of screen: NSScreen) -> NSRect {
+        var bounds = screen.frame
+        bounds.size.height = screen.visibleFrame.maxY - bounds.minY
+        return bounds
+    }
+
+    private func syncPhysicsPiglets(nodes: ArraySlice<FamilyNode>, parent: PetRigidBody,
+                                    parentCollider: PetBodyCollider, collider: PetBodyCollider,
+                                    screen: NSScreen, window: NSWindow) {
+        let ids = Set(nodes.map(\.id))
+        for piglet in physicsPiglets where !ids.contains(piglet.id) {
+            if pigletGrab?.id == piglet.id { finishPigletDrag(timestamp: physicsTime, source: .mouseUp) }
+            piglet.panel.close()
+        }
+        physicsPiglets.removeAll { !ids.contains($0.id) }
+        let childRadius = collider.shape.radius * collider.scale
+        let firstDistance = parentCollider.shape.radius * parentCollider.scale + childRadius + 12
+        let arena = physicsBounds(of: screen)
+        let direction = parent.center.x > arena.midX ? -1.0 : 1.0
+        let offsets = [firstDistance, -firstDistance, firstDistance + 2.15 * childRadius,
+                       -firstDistance - 2.15 * childRadius, firstDistance + 4.3 * childRadius]
+        for node in nodes where !physicsPiglets.contains(where: { $0.id == node.id }) {
+            let y = parent.center.y - max(0, parentCollider.shape.radius * parentCollider.scale - childRadius) * 0.45
+            let candidates = offsets.map { PhysicsVector(parent.center.x + direction * $0, y) }
+            let center = candidates.first { candidate in
+                candidate.x >= arena.minX + childRadius && candidate.x <= arena.maxX - childRadius
+                    && physicsPiglets.allSatisfy { abs($0.body.center.x - candidate.x) > 1.6 * childRadius }
+            } ?? candidates[0]
+            var child = PetRigidBody(center: center)
+            child.confine(collider: collider, to: arena)
+            physicsPiglets.append(PhysicsPiglet(id: node.id, body: child, screen: screen, controller: self, parent: window))
+        }
+    }
+
+    private func drawPhysicsPiglets(nodes: ArraySlice<FamilyNode>, collider: PetBodyCollider,
+                                    now: Double, dialogVisible: Bool) {
+        let cursor = NSEvent.mouseLocation
+        let pointer = PhysicsVector(cursor.x, cursor.y)
+        let date = Date()
+        let diameter = ceil(max(physicsCanvas.width, physicsCanvas.height) * collider.scale)
+        for piglet in physicsPiglets {
+            guard let node = nodes.first(where: { $0.id == piglet.id }),
+                  let sample = childFrame(node, dragging: false, holding: pigletGrab?.id == piglet.id,
+                                          at: now, date: date) else { continue }
+            let child = piglet.body
+            let center = child.displayedCenter(collider: collider, in: physicsBounds(of: piglet.screen))
+            let compression = piglet.impact.map { $0.hit.compression(at: now - $0.started) } ?? 0
+            let frame = NSRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
+                               width: diameter, height: diameter)
+            if piglet.panel.frame.size != frame.size {
+                piglet.panel.setFrame(frame, display: false)
+            } else if abs(piglet.panel.frame.minX - frame.minX) > 0.05 || abs(piglet.panel.frame.minY - frame.minY) > 0.05 {
+                piglet.panel.setFrameOrigin(frame.origin)
+            }
+            let grabsThisPiglet = pigletGrab?.id == piglet.id
+            let offset = physicsRotated(pointer - center, by: -child.angle)
+            let canClick = !dialogVisible && !mouseDown && pigletGrab == nil && sample.opacity > 0.1
+                && collider.shape.contains(offset, scale: collider.scale)
+            piglet.panel.ignoresMouseEvents = !(grabsThisPiglet || canClick)
+            piglet.view.display(image: imageStore?.image(relativePath: sample.frame.file), pivot: collider.shape.pivot,
+                                angle: child.angle, scale: collider.scale, impact: piglet.impact?.hit,
+                                compression: compression, opacity: sample.opacity)
+            if !piglet.panel.isVisible { piglet.panel.orderFrontRegardless() }
+        }
+    }
+
+    func handlePigletDown(_ id: String, cursor: NSPoint, at timestamp: Double, fromTouch: Bool, clickCount: Int) {
+        guard physicsEnabled, !mouseDown, pigletGrab == nil, visibleUpdateNotice == nil,
+              permissionRequest == nil, let shape = physicsShapes["upright"],
+              let piglet = physicsPiglets.first(where: { $0.id == id }) else { return }
+        let target = PhysicsVector(cursor.x, cursor.y)
+        let scale = appearance.petScale * PetFamilyGravity.pigletScale
+        let collider = PetBodyCollider(shape: shape, scale: scale, mass: PetFamilyGravity.pigletMass)
+        let visibleCenter = piglet.body.displayedCenter(collider: collider, in: physicsBounds(of: piglet.screen))
+        let local = physicsRotated(target - visibleCenter, by: -piglet.body.angle)
+        guard shape.contains(local, scale: scale) else { return }
+        if displayedFamilyChildren.first(where: { $0.id == id })?.status == "permission" {
+            focusedChildID = id
+            bridgeToken = ""
+            refreshFamilyState(force: true)
+            return
+        }
+        pigletGrab = PigletGrab(id: id, start: target, clickCount: clickCount, canHop: piglet.body.canHopUpright)
+        piglet.body.cancelEdgeCompression(at: visibleCenter)
+        piglet.body.cancelUprightHop()
+        piglet.body.grab = local
+        physicsTarget = target
+        physicsPointerMotion = PetPointerMotion()
+        physicsPointerMotion.record(target, at: timestamp)
+        physicsTrackpadDrag.begin(at: timestamp, fromTouch: fromTouch)
+        if fromTouch {
+            observeTrackpadLift(for: timestamp)
+            piglet.panel.makeKey()
+        }
+    }
+
+    func handlePigletDrag(_ id: String, cursor: NSPoint, at timestamp: Double, fromTouch: Bool) {
+        guard var grab = pigletGrab, grab.id == id else { return }
+        let point = PhysicsVector(cursor.x, cursor.y)
+        physicsTarget = point
+        physicsPointerMotion.record(point, at: timestamp)
+        physicsTrackpadDrag.moved(at: timestamp, fromTouch: fromTouch)
+        let offset = point - grab.start
+        grab.dragged = grab.dragged || max(abs(offset.x), abs(offset.y)) >= dragThreshold
+        pigletGrab = grab
+    }
+
+    func handlePigletUp(_ id: String, cursor: NSPoint, at timestamp: Double) {
+        guard physicsEnabled, !physicsTrackpadDrag.receivedMouseUp(at: timestamp), pigletGrab?.id == id else { return }
+        let point = PhysicsVector(cursor.x, cursor.y)
+        if var grab = pigletGrab {
+            let offset = point - grab.start
+            grab.dragged = grab.dragged || max(abs(offset.x), abs(offset.y)) >= dragThreshold
+            pigletGrab = grab
+        }
+        physicsPointerMotion.record(point, at: timestamp)
+        finishPigletDrag(timestamp: timestamp, source: .mouseUp)
+    }
+
+    private func finishPigletDrag(timestamp: Double, source: PetTrackpadDrag.ReleaseSource) {
+        guard let grab = pigletGrab else { return }
+        if let piglet = physicsPiglets.first(where: { $0.id == grab.id }), let shape = physicsShapes["upright"] {
+            let scale = appearance.petScale * PetFamilyGravity.pigletScale
+            if grab.dragged {
+                piglet.body.release(at: physicsPointerMotion.velocity(at: timestamp), shape: shape, scale: scale)
+                physicsTrackpadDrag.released(source)
+            } else {
+                piglet.body.grab = nil
+                if grab.clickCount == 2, grab.canHop {
+                    beginPigletUprightHop(piglet, shape: shape, scale: scale)
+                }
+            }
+        }
+        stopTrackpadObservation()
+        physicsTarget = nil
+        physicsPointerMotion = PetPointerMotion()
+        pigletGrab = nil
+        refreshFamilyState(force: true)
+    }
+
+    private func beginPigletUprightHop(_ piglet: PhysicsPiglet, shape: PetCollisionShape, scale: Double) {
+        piglet.impact = nil
+        piglet.autoRightingClock = PetAutoRightingClock()
+        piglet.body.startUprightHop(shape: shape, scale: scale, arena: physicsBounds(of: piglet.screen),
+                                   gravity: physicsSettings.parameters.gravity)
+    }
+
     private func advancePhysics() {
-        guard physicsEnabled, edgePlacement == nil, edgeTransition == nil, !physicsMenuOpen,
-              let window, window.isVisible else { return }
+        guard physicsEnabled, edgePlacement == nil, edgeTransition == nil, let window, window.isVisible else {
+            if physicsSettings.autoRighting.enabled { resetAutoRightingClocks() }
+            physicsPiglets.filter { $0.panel.isVisible }.forEach { $0.panel.orderOut(nil) }
+            return
+        }
+        guard !physicsMenuOpen else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = min(0.05, now - physicsTime)
         physicsTime = now
         let scale = Double(appearance.petScale)
         let poseChanged = updatePhysicsShape(scale: scale)
         guard var body = physicsBody, let shape = physicsShape else { return }
-        if (permissionRequest != nil || visibleUpdateNotice != nil) && physicsTarget == nil && !body.isHoppingUpright {
-            // Actionable bubbles stay within reach while the pointer targets their buttons.
-            if let center = physicsScreenPoint(shape.pivot) { body.center = center }
-            physicsBody = body
-            physicsSuspendedForDialog = true
-            physicsAccumulator = 0
-            return
-        }
-        if physicsSuspendedForDialog {
-            physicsSuspendedForDialog = false
-            body.wake()
-        }
-        if let target = physicsTarget, let underCursor = NSScreen.screens.first(where: {
+        let parentTarget = pigletGrab == nil ? physicsTarget : nil
+        if let target = parentTarget, let underCursor = NSScreen.screens.first(where: {
             $0.frame.contains(NSPoint(x: target.x, y: target.y))
         }) {
             physicsScreen = underCursor
@@ -2677,25 +3152,115 @@ final class PetController: NSObject, NSApplicationDelegate {
             }) ?? window.screen ?? NSScreen.main
         }
         guard let screen = physicsScreen else { return }
-        // The bottom and sides follow the display, including the space occupied by the Dock.
-        var arena = screen.frame
-        arena.size.height = screen.visibleFrame.maxY - arena.minY
+        let arena = physicsBounds(of: screen)
         if arena != physicsArena {
             physicsArena = arena
+            body.cancelEdgeCompression()
             body.cancelUprightHop()
             body.wake()
         }
-        guard !body.asleep || poseChanged else { return }
+        let parentCollider = PetBodyCollider(shape: shape, scale: scale, mass: 1)
+        let childShape = physicsShapes["upright"] ?? shape
+        let childCollider = PetBodyCollider(shape: childShape, scale: scale * PetFamilyGravity.pigletScale,
+                                           mass: PetFamilyGravity.pigletMass)
+        let nodes = displayedFamilyChildren.prefix(3)
+        syncPhysicsPiglets(nodes: nodes, parent: body, parentCollider: parentCollider, collider: childCollider,
+                           screen: screen, window: window)
+        let dialogVisible = permissionRequest != nil || visibleUpdateNotice != nil
+        let autoRighting = physicsSettings.autoRighting
+        let canStartAutomaticHop = !dialogVisible && !isHoldingPet && pendingPetClick == nil
+        if autoRighting.enabled {
+            let usingStandingPose = physicsPose == "upright" && currentKey != "sleep_entry"
+            if autoRightingClock.update(at: now, settings: autoRighting, settled: body.canAutoRight && usingStandingPose,
+                                       canStart: canStartAutomaticHop && !physicsSuspendedForDialog) {
+                beginPetUprightHop(&body, shape: shape)
+            }
+        }
+        if dialogVisible, physicsTarget == nil, !body.isHoppingUpright {
+            // Actionable bubbles stay within reach while the pointer targets their buttons.
+            if let center = physicsScreenPoint(shape.pivot) {
+                body.cancelEdgeCompression(at: center)
+                body.center = center
+            }
+            physicsBody = body
+            physicsSuspendedForDialog = true
+            physicsAccumulator = 0
+            drawPhysicsPiglets(nodes: nodes, collider: childCollider, now: now, dialogVisible: true)
+            return
+        }
+        if physicsSuspendedForDialog {
+            physicsSuspendedForDialog = false
+            body.wake()
+        }
+        guard !body.asleep || poseChanged || !physicsPiglets.isEmpty || physicsImpact != nil else { return }
+        let screens = NSScreen.screens
+        for piglet in physicsPiglets {
+            if pigletGrab?.id == piglet.id, let target = physicsTarget,
+               let underCursor = screens.first(where: { $0.frame.contains(NSPoint(x: target.x, y: target.y)) }) {
+                piglet.screen = underCursor
+            } else if !screens.contains(where: { $0 === piglet.screen }) {
+                piglet.screen = screen
+                piglet.body.cancelEdgeCompression()
+                piglet.body.wake()
+            }
+            if autoRighting.enabled,
+               piglet.autoRightingClock.update(at: now, settings: autoRighting, settled: piglet.body.canAutoRight,
+                                              canStart: canStartAutomaticHop) {
+                beginPigletUprightHop(piglet, shape: childShape, scale: childCollider.scale)
+            }
+            if let impact = piglet.impact, impact.hit.compression(at: now - impact.started) == 0 {
+                piglet.impact = nil
+            }
+        }
+        let childArenas = physicsPiglets.map { physicsBounds(of: $0.screen) }
+        let parameters = physicsSettings.parameters
         let previousAngle = body.angle
         physicsAccumulator += elapsed
         let targetVelocity = physicsPointerMotion.velocity(at: now)
         var strongestImpact: PetPhysicsImpact?
         while physicsAccumulator >= PetRigidBody.timeStep {
+            let attractions = physicsPiglets.map {
+                PetFamilyGravity.acceleration(toward: body.center - $0.body.center,
+                                              screenHeight: screen.frame.height, gravity: parameters.gravity)
+            }
+            let reaction = attractions.reduce(.zero, +) * -childCollider.mass
             body.step(shape: shape, scale: scale, arena: arena,
-                      parameters: physicsSettings.parameters, target: physicsTarget,
-                      targetVelocity: targetVelocity)
+                      parameters: parameters, target: parentTarget, targetVelocity: targetVelocity,
+                      attraction: reaction)
+            for (index, piglet) in physicsPiglets.enumerated() {
+                let target = pigletGrab?.id == piglet.id ? physicsTarget : nil
+                piglet.body.step(shape: childShape, scale: childCollider.scale, arena: childArenas[index],
+                                 parameters: parameters, target: target, targetVelocity: targetVelocity,
+                                 attraction: attractions[index])
+            }
+            var parentContact = false
+            var childContacts = Set<Int>()
+            for (index, piglet) in physicsPiglets.enumerated() {
+                if piglet.screen === screen, body.collide(with: &piglet.body, collider: parentCollider,
+                        otherCollider: childCollider, parameters: parameters) {
+                    parentContact = true
+                    childContacts.insert(index)
+                }
+                for otherIndex in (index + 1)..<physicsPiglets.count {
+                    let other = physicsPiglets[otherIndex]
+                    if piglet.screen === other.screen, piglet.body.collide(with: &other.body, collider: childCollider,
+                            otherCollider: childCollider, parameters: parameters) {
+                        childContacts.insert(index)
+                        childContacts.insert(otherIndex)
+                    }
+                }
+            }
+            if parentContact { body.confine(collider: parentCollider, to: arena) }
+            for index in childContacts {
+                physicsPiglets[index].body.confine(collider: childCollider, to: childArenas[index])
+            }
             if let impact = body.impact, impact.speed > (strongestImpact?.speed ?? 0) {
                 strongestImpact = impact
+            }
+            for piglet in physicsPiglets {
+                if let impact = piglet.body.impact, piglet.impact.map({ $0.started != now || $0.hit.speed < impact.speed }) ?? true {
+                    piglet.impact = (impact, now)
+                }
             }
             physicsAccumulator -= PetRigidBody.timeStep
         }
@@ -2707,12 +3272,13 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
         physicsBody = body
         if let drawnCenter = physicsScreenPoint(shape.pivot) {
-            let delta = body.center - drawnCenter
+            let delta = body.displayedCenter(collider: parentCollider, in: arena) - drawnCenter
             if abs(delta.x) > 0.05 || abs(delta.y) > 0.05 {
                 window.setFrameOrigin(NSPoint(x: window.frame.minX + delta.x, y: window.frame.minY + delta.y))
             }
         }
         if previousAngle != body.angle || hadSquash || physicsImpact != nil { petView?.needsDisplay = true }
+        drawPhysicsPiglets(nodes: nodes, collider: childCollider, now: now, dialogVisible: dialogVisible)
     }
 
     @objc private func selectMode(_ sender: NSMenuItem) {

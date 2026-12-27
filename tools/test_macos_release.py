@@ -199,6 +199,25 @@ def test_permission(
     assert state["status"] == ("thinking" if decision == "allow" else "idle")
 
 
+def check_wardrobe(resources: Path) -> None:
+    wardrobe = resources / "wardrobe"
+    collection = wardrobe / "collection"
+    items = json.loads((collection / "index.json").read_text(encoding="utf-8"))
+    assert len(items) == len({item["id"] for item in items}) == 16
+    assert not {"pine-pack", "cloud-wing"}.intersection(item["id"] for item in items)
+    assert {item["file"] for item in items} == {
+        f"collection/{file.name}" for file in collection.glob("*.png")
+    }
+    for item in items:
+        with Image.open(wardrobe / item["file"]) as image:
+            assert image.format == "PNG" and image.mode == "RGBA"
+            image.verify()
+    preview = wardrobe / "preview"
+    frames = read_json(preview / "frames.json")
+    assert frames and all((preview / frame[0]).is_file() for frame in frames.values())
+    assert read_json(wardrobe / "anchors.json")["frames"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
@@ -210,6 +229,7 @@ def main() -> None:
     icon = app / "Contents" / "Resources" / "AppIcon.icns"
     assert icon.is_file()
     assert icon.read_bytes()[:4] == b"icns"
+    check_wardrobe(app / "Contents" / "Resources")
     manifest = read_json(app / "Contents" / "Resources" / "animation-manifest.json")
     animations = manifest["animations"]
     assert isinstance(animations, dict)
@@ -326,7 +346,9 @@ def main() -> None:
         ]
         assert "预览：" not in menu_source
         assert "休息模式" in menu_source
-        assert "物理属性（实验性）" in menu_source
+        assert 'NSMenuItem(title: "物理属性"' in menu_source
+        assert 'NSMenuItem(title: "换衣间…"' in menu_source
+        assert 'panel.title = "物理属性"' in (source_dir / "macos/Sources/GooglePiggy/PhysicsSettings.swift").read_text(encoding="utf-8")
         assert "beginEdgeHideIfNeeded()" in controller_source
         assert "activityRequiresVisiblePet" in controller_source
         assert "startEdgeMotion(to: target" in controller_source

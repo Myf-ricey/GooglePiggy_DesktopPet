@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 382" role="img" aria-labelledby="title">
+  <title id="title">松绿鞘长剑</title>
+  <defs>
+    <linearGradient id="brass" x1="4%" y1="14%" x2="95%" y2="86%">
+      <stop stop-color="#a57845"/><stop offset=".27" stop-color="#f3d69c"/><stop offset=".52" stop-color="#cba469"/><stop offset=".77" stop-color="#977044"/><stop offset="1" stop-color="#e5bf7d"/>
+    </linearGradient>
+    <linearGradient id="leather">
+      <stop stop-color="#27382e"/><stop offset=".27" stop-color="#50634e"/><stop offset=".7" stop-color="#455943"/><stop offset="1" stop-color="#27352a"/>
+    </linearGradient>
+  </defs>
+  <path d="M35 78h34l-6 264c-.3 10-5 19-11 23-7-5-10-14-11-23Z" fill="url(#leather)" stroke="#29352b" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M41 94l5 243m16-245-4 246" fill="none" stroke="#9b9d71" opacity=".48" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="M40 112c.8 49 3.1 131 5 180" fill="none" stroke="#697b60" opacity=".65" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M41 343c6 2 16 2 22 0l-.4 15c-.8 10-4.6 16.5-10.6 20-6-3.5-10-10-10.6-20Z" fill="url(#brass)" stroke="#775337" stroke-width="1.5"/>
+  <path d="M42 348c6 1.6 14 1.6 20 0m-10 6v13m0-1c-1-5-5-7-7-7m7 7c1-5 4-7 7-7" fill="none" stroke="#826039" stroke-width="1.05" stroke-linecap="round"/>
+  <path d="M36 76h32l1 13c-1 4-33 4-34 0Z" fill="url(#brass)" stroke="#775337" stroke-width="1.5"/>
+  <path d="M37 87c9 1.5 21 1.5 30 0" fill="none" stroke="#785638" stroke-width="1.3"/>
+  <path d="M45 22h14l3 46H42Z" fill="url(#leather)" stroke="#29352a" stroke-width="1.65" stroke-linejoin="round"/>
+  <path d="M45 30l14-5M44 38l15-5M44 46l16-5M43.5 54l17-5M43 62l18-5" fill="none" stroke="#253127" stroke-width="1.1" stroke-linecap="round"/>
+  <path d="M46 38l10-3m-11 19 12-4m-12 12 12-4" stroke="#82916a" stroke-width=".85" stroke-linecap="round" opacity=".69"/>
+  <path d="M39 14c0-6.6 6-11 13-11s13 4.4 13 11c0 4-3 5.4-6 7.8v3H45v-3c-3-2.4-6-3.8-6-7.8Z" fill="url(#brass)" stroke="#775337" stroke-width="1.55"/>
+  <path d="M42 13c5-2.5 14-2.8 20 0m-17 8c5 1 9 1 14 0" fill="none" stroke="#795533" stroke-width="1.1"/>
+  <path d="M10 66c13 6 25 5 37-4 3-2.5 7-2.5 10 0 12 9 24 10 37 4 3-1 5 0 4 4-1 6-6 11-12 12-11-4-19-4-27 0l-7 4-7-4c-8-4-16-4-27 0-6-1-11-6-12-12-1-4 1-5 4-4Z" fill="url(#brass)" stroke="#795637" stroke-width="1.55" stroke-linejoin="round"/>
+  <path d="M9 69c10 6 27 5 38-3m10 0c11 8 28 9 38 3M19 77c9-3 17-2 24 0m18 0c7-2 15-3 24 0" fill="none" stroke="#f5dbab" stroke-width="1.15" stroke-linecap="round" opacity=".82"/>
+  <path d="M52 66l6 7-6 7-6-7Z" fill="#2f4637" stroke="#ead09b" stroke-width="1.05"/>
+  <path d="M52 69v7m0-3 1.7-2.3m-1.7 4-1.8-2.1" fill="none" stroke="#a1a27a" stroke-width=".73" stroke-linecap="round"/>
+</svg>

@@ -57,6 +57,9 @@ jobs:
         run: |
           swiftc -O macos/Sources/GooglePiggy/PetPhysics.swift tests/physics/main.swift -o /tmp/googlepiggy-physics-test
           /tmp/googlepiggy-physics-test assets/macos-resources/physics-shapes.json
+          S=macos/Sources/GooglePiggy
+          swiftc -framework AppKit "$S"/PetPhysics.swift "$S"/PhysicsSettings.swift tests/physics-settings/main.swift -o /tmp/googlepiggy-physics-settings
+          /tmp/googlepiggy-physics-settings
 
       - name: Test appearance and pet decoration scaling
         run: |
@@ -64,6 +67,12 @@ jobs:
           /tmp/googlepiggy-appearance-tests
           swiftc -framework AppKit macos/Sources/GooglePiggy/UpdateNotice.swift macos/Sources/GooglePiggy/EdgeHiding.swift tests/animation-scale/main.swift -o /tmp/googlepiggy-animation-scale-test
           /tmp/googlepiggy-animation-scale-test
+
+      - name: Test wardrobe, saved outfits and imports
+        run: |
+          S=macos/Sources/GooglePiggy
+          swiftc -framework AppKit "$S"/PetPhysics.swift "$S"/Wardrobe*.swift tests/wardrobe/main.swift -o /tmp/googlepiggy-wardrobe-test
+          /tmp/googlepiggy-wardrobe-test assets/macos-resources
 
       - name: Install Keka
         run: |

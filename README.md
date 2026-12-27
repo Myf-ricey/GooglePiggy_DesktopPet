@@ -34,7 +34,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ## macOS
 
-macOS 0.6.0 新增默认关闭的「物理属性（实验性）」。右键点击猪猪可启用。安装与使用见 [README-MAC.md](README-MAC.md)。
+macOS 1.0.0 的「换衣间」提供 20 件配饰，支持导入图片、调整搭配和预览动作。右键打开「物理属性」，可开启投掷、碰撞和自动翻正。物理属性默认关闭，升级保留已有选择。安装与使用见 [README-MAC.md](README-MAC.md)。
 
 ## 版本规划
 
