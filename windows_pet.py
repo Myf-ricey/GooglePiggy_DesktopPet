@@ -1,4 +1,4 @@
-"""Windows presentation of the shared macOS 0.4 artwork and behavior."""
+"""Windows desktop pet, family windows, independent UI layers and animation sampling."""
 from __future__ import annotations
 import ctypes
 import json
@@ -7,6 +7,7 @@ import time
 import queue
 import threading
 import math
+import numpy as np
 from pathlib import Path
 from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFilter
@@ -20,10 +21,12 @@ from windows_update import Checker, Installer, prepare_helper, Release, validate
 from update_notice import UpdateNotice, bulb_sprite
 from windows_animation_timer import WindowAnimationTimer, ANIMATION_MESSAGE
 from appearance import Appearance, Transform, transforms, opacity
+from windows_motion import MotionWindows, WM_NCHITTEST, screen_xy, cursor
+from windows_scene import SceneWindows
 
 SLOTS = [(310,575),(410,615),(510,575)]
-APP_VERSION = '0.5.11-windows'
-APP_BUILD = '20261118.2-completed-family-candidate'
+APP_VERSION = '1.0.0-windows'
+APP_BUILD = '20261227.8-night-physics-release'
 
 
 @lru_cache(maxsize=16)
@@ -35,13 +38,19 @@ def permission_surface(rect, color=None, alpha=1):
     shape.rounded_rectangle(tuple(v*3 for v in rect),60,fill=255)
     shape.polygon([(402*3,(bottom-1)*3),(418*3,(bottom-1)*3),(410*3,(bottom+10)*3)],fill=255)
     mask = mask_large.resize((640,640),Image.Resampling.LANCZOS)
-    inside = mask.filter(ImageFilter.MinFilter(5))
+    inner_box = (left-8, max(0, top-8), right+9, bottom+19)
+    inside = Image.new('L', mask.size)
+    inside.paste(mask.crop(inner_box).filter(ImageFilter.MinFilter(5)), inner_box)
+    # Vectorize the same sRGB gradient, including round-to-even quantization.
+    # Long and short permissions have different rectangles on first use.
+    y, x = np.ogrid[max(0,top):bottom+14, left:right+1]
+    t = np.minimum(1, ((x-left)*320+(y-top)*(height+10))/(320**2+(height+10)**2))
+    pixels = np.empty((*t.shape,4), dtype=np.uint8)
+    for i, (base, fade) in enumerate(((253,2),(249,19),(246,11))):
+        pixels[:,:,i] = np.rint(base-fade*t)
+    pixels[:,:,3] = 255
     gradient = Image.new('RGBA',(640,640))
-    pixels = gradient.load()
-    for y in range(max(0,top),bottom+14):
-        for x in range(left,right+1):
-            t = min(1,((x-left)*320+(y-top)*(height+10))/(320**2+(height+10)**2))
-            pixels[x,y] = (round(253-2*t),round(249-19*t),round(246-11*t),255)
+    gradient.paste(Image.fromarray(pixels), (left,max(0,top)))
     shadow = Image.new('RGBA',(640,640),(0,0,0,0))
     shadow.putalpha(mask.filter(ImageFilter.GaussianBlur(8)).point(lambda v:round(v*.18)))
     canvas = Image.new('RGBA',(640,640))
@@ -112,14 +121,17 @@ def family_tail_rects(edge, main, screen, count, scale=1):
     return rects
 
 
-class WindowsPet(win.PigPet):
+class WindowsPet(MotionWindows, SceneWindows, win.PigPet):
+    _menu_open = False
+
     def __init__(self, animations, report_path, app_dir, status_path, observe=True):
         self.appearance = Appearance(status_path.parent/'appearance.json')
         # Prepare the small decorative cycle before the animation timer starts.
         # No rotation/blur work is repeated in the 20ms presentation loop.
         for level in range(33):
             bulb_sprite(level)
-        for rect in ((238,112,582,336),(238,190,582,336)):
+        for rect in ((238,112,582,336),(238,190,582,336),
+                     (250,224,570,348),(250,204,570,348),(250,24,570,348)):
             permission_surface(rect,self.appearance.dialogColor,self.appearance.dialogOpacity)
         self.appearance_events = queue.Queue()
         self.appearance_window = None
@@ -133,6 +145,7 @@ class WindowsPet(win.PigPet):
         self.render_layers = []
         self.physical_ui_cache = {}
         self.store = FamilyStore(status_path.parent/'dismissed-results.json')
+        self.physics_grab_id = None  # Child ID set by the independent piglet input adapter.
         self.observer = CodexObserver(self.store,status_path.parent,enabled=observe)
         if observe:
             self.observer.enable_background()
@@ -164,6 +177,7 @@ class WindowsPet(win.PigPet):
         self.permission_actors = set()
         self.permission_visual_epoch = time.monotonic()
         self.permission_lines_key, self.permission_lines = None, []
+        self.permission_cache = None
         self.last_canvas = None
         self.last_family_poll = 0
         self.scale = 1
@@ -172,7 +186,8 @@ class WindowsPet(win.PigPet):
         self.animation_timer = None
         self.animation_sample_time = None
         self.qa_commands = set()
-        if os.environ.get('GOOGLEPIGGY_QA_WINDOW') == '1' and not observe:
+        if (os.environ.get('GOOGLEPIGGY_QA_WINDOW') == '1' and not observe
+                and os.environ.get('GOOGLEPIGGY_ACCEPTANCE') != '1'):
             seen = win.read_json_file(status_path.parent/'qa-consumed.json')
             self.qa_commands = set(seen.get('ids',[])) if seen else set()
         self.update_checker = Checker(APP_VERSION.removesuffix('-windows'))
@@ -186,6 +201,7 @@ class WindowsPet(win.PigPet):
         self.update_startup_done = False
         self.reduced_motion = False
         super().__init__(animations,report_path,app_dir,status_path)
+        self._start_features()
 
     @property
     def current_key(self):
@@ -193,7 +209,7 @@ class WindowsPet(win.PigPet):
 
     @property
     def can_hide_at_desktop_edge(self):
-        return self.mode == 'responsive' and self.edge_placement is None and self.edge_transition is None and bool(self.edge_tail_assets)
+        return not self.physics_settings.enabled and self.mode == 'responsive' and self.edge_placement is None and self.edge_transition is None and bool(self.edge_tail_assets)
 
     @property
     def activity_requires_visible_pet(self):
@@ -230,7 +246,15 @@ class WindowsPet(win.PigPet):
         self._render_current()
         self._schedule_current()
 
+    def _sync_selection_grab(self):
+        previous = self.store.selected
+        self.store.set_grab_active(bool(self.mouse_down or self.physics_grab_id), time.time())
+        if previous != self.store.selected:
+            self.focused_child = ''
+            self.transient_key = None
+
     def _poll_bridge(self,force=False):
+        self._sync_selection_grab()
         now = time.monotonic()
         if not force and now-self.last_family_poll < .2:
             return False
@@ -246,6 +270,9 @@ class WindowsPet(win.PigPet):
                 self.celebration_family = ''
         if pinned:
             self.store.select(pinned)
+        focus = self.store.nodes.get(self.focused_child)
+        if focus and focus.parent != self.store.selected:
+            self.focused_child = ''
         legacy = win.read_status(self.status_path)
         self._apply_bridge_payload(legacy)
         tokens = self.store.work_tokens()
@@ -270,13 +297,10 @@ class WindowsPet(win.PigPet):
 
     def _sync_family_permission(self):
         now = time.time()
-        node = self.store.nodes.get(self.focused_child) or self.store.nodes.get(self.store.selected)
-        candidates = ([node] if node else []) + self.store.children(self.store.selected,now)
-        if self.permission_request_id:
-            actor = self.permission_request.get('agent_id') or self.permission_request.get('session_id')
-            old = self.store.nodes.get(actor)
-            if old in candidates:
-                candidates = [old]+[n for n in candidates if n is not old]
+        selected = self.store.nodes.get(self.store.selected)
+        focused = self.store.nodes.get(self.focused_child)
+        node = focused if focused and focused.parent == self.store.selected else selected
+        candidates = [x for x in (node, selected) if x] + self.store.children(self.store.selected,now)
         pending = {}
         for file in sorted(self.permission_dir.glob('*.request.json')):
             p = win.read_json_file(file)
@@ -284,12 +308,19 @@ class WindowsPet(win.PigPet):
                 continue
             request_id = p.get('request_id','')
             actor = p.get('agent_id') or p.get('session_id')
+            if (not isinstance(actor, str) or not actor or not isinstance(request_id, str)
+                    or not request_id or file.name != request_id+'.request.json'):
+                continue
             actor_node = self.store.nodes.get(actor)
             expired = self._permission_request_expired(p)
             stale = actor_node is not None and (actor_node.status == 'interrupted' or p.get('turn_id') and actor_node.turn and p['turn_id'] != actor_node.turn or actor_node.completion is not None)
             helper_pid = p.get('hook_pid')
             dead = False
             if helper_pid:
+                if not str(helper_pid).isascii() or not str(helper_pid).isdigit() or len(str(helper_pid)) > 10:
+                    continue
+                if not 0 < int(helper_pid) <= 0xffffffff:
+                    continue
                 open_process = win.kernel32.OpenProcess
                 open_process.argtypes = [ctypes.c_uint,ctypes.c_bool,ctypes.c_uint]
                 open_process.restype = win.wintypes.HANDLE
@@ -309,17 +340,25 @@ class WindowsPet(win.PigPet):
                 continue
             if not self._permission_response_path(request_id).exists():
                 pending.setdefault(actor,[]).append(p)
-        request = None
+        # Keep a visible live request stable. Only validated requests of known
+        # actors may surface across families, even while automatic selection waits.
         self.permission_actors = set(pending)
-        for actor in candidates:
-            requests = pending.get(actor.id,[])
-            if requests:
-                request = min(requests,key=lambda p:p.get('created_at',''))
-                break
-        old_id = self.permission_request_id
+        live = [r for actor,group in pending.items() if actor in self.store.nodes for r in group]
+        request = next((r for r in live if self.permission_request_id and
+                        r.get('request_id') == self.permission_request_id), None)
+        if request is None:
+            for actor in candidates:
+                if actor.id in pending:
+                    request = min(pending[actor.id], key=lambda p:p.get('created_at',''))
+                    break
+        if request is None and live:
+            request = min(live,key=lambda p:p.get('created_at',''))
+        old_id, previous = self.permission_request_id, self.permission_request
         self.permission_request = request
         self.permission_request_id = request.get('request_id','') if request else ''
-        if old_id != self.permission_request_id:
+        if old_id != self.permission_request_id or previous != request:
+            self.permission_viewed.discard(old_id)
+            self.permission_viewed.discard(self.permission_request_id)
             self.permission_page = 0
             self.permission_button_down = None
             self.permission_visual_epoch = time.monotonic()
@@ -328,7 +367,7 @@ class WindowsPet(win.PigPet):
     def _resolve_visual(self):
         now = self.animation_sample_time if self.animation_sample_time is not None else time.monotonic()
         wall = time.time()
-        if self.dragging:
+        if self.dragging and not self.motion:
             self.position = ('left',self.animations['left'].frame(now-self.visual_epoch))
         elif self.transient_key:
             clip = self.animations[self.transient_key]
@@ -357,7 +396,10 @@ class WindowsPet(win.PigPet):
         self._qa_control()
         self._poll_bridge()
         self._poll_update()
+        if self._closing:
+            return
         self._resolve_visual()
+        self._advance_physics(self.animation_sample_time if self.animation_sample_time is not None else time.monotonic())
         self._update_hover()
         self._render_current()
         self._write_heartbeat()
@@ -401,8 +443,8 @@ class WindowsPet(win.PigPet):
                 self._fit_update_notice()
 
     def _qa_control(self):
-        # Explicit isolated developer mode; never reads commands in production.
-        if os.environ.get('GOOGLEPIGGY_QA_WINDOW') != '1' or self.observer.enabled:
+        # Only the separate developer harness may consume replay commands.
+        if os.environ.get('GOOGLEPIGGY_QA_WINDOW') != '1' or self.observer.enabled or self.is_preview:
             return
         path = self.status_path.parent/'qa-command.json'
         command = win.read_json_file(path)
@@ -412,6 +454,7 @@ class WindowsPet(win.PigPet):
         atomic_json(self.status_path.parent/'qa-consumed.json',{'ids':sorted(self.qa_commands)})
         action = command.get('action')
         if action == 'preview' and command.get('key') in self.animations:
+            self.preview_mirror = bool(command.get('mirror'))
             self._switch_visual(command['key'],once=bool(command.get('once')))
         elif action == 'rest' and not self.store.work_tokens():
             self.transient_key=None
@@ -445,6 +488,13 @@ class WindowsPet(win.PigPet):
             for key in ('dialog','task'):
                 if key in command:
                     self.appearance_events.put(('preview',(key,bool(command[key]))))
+        elif action in ('physics-open', 'wardrobe-open'):
+            self.panels.show(action.split('-')[0], self)
+        elif action == 'reload-features':
+            self._reload_feature('physics')
+            self._reload_feature('wardrobe')
+        elif action == 'snapshot':
+            self._write_heartbeat(force=True)
         elif action == 'appearance-open':
             self._show_appearance()
         elif action == 'autostart-inspect':
@@ -481,8 +531,10 @@ class WindowsPet(win.PigPet):
     def compose(self,key=None,index=None,native=False):
         now = self.animation_sample_time if self.animation_sample_time is not None else time.monotonic()
         key, index = (key,index) if key is not None else self.position
+        if self.motion or self.art.dressed:
+            return self._scene_compose(key, index, now, native)
         canvas = self.animations[key].frames[index].copy()
-        if key == 'left' and self.dragging and self.drag_direction > 0:
+        if self._mirrored(key):
             # Mirror around body x=410, not around the transparent canvas centre.
             canvas = canvas.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             shifted = Image.new('RGBA',(640,640))
@@ -499,6 +551,44 @@ class WindowsPet(win.PigPet):
                 else now-max(0,time.time()-node.completion) if node and node.completion else self.visual_epoch)
             self._composite_success_effects(canvas)
         children = self.store.children(self.store.selected,time.time())
+        self.child_rects = {}
+        self._composite_slot_children(canvas, children, now)
+        pet_transform, dialog_transform, task_transform = transforms(self.appearance)
+        self.pet_rect = pet_transform.rect(canvas.getbbox() or (334,436,486,570))
+        self.child_rects = {actor: pet_transform.rect(rect) for actor,rect in self.child_rects.items()}
+        if self.update_notice and not self.permission_request:
+            self.update_notice.draw_decoration(canvas, self.reduced_motion)
+        layers = [(canvas, pet_transform)]
+        layers.extend(self._overlay_layers(dialog_transform, task_transform, now))
+        # Stable canvas for a given appearance, independent of frame or hover.
+        # Coordinates remain in world units; only this final canvas has an offset.
+        extent = union([(0,0,640,640)] + [t.rect((0,0,640,640)) for t in (pet_transform,dialog_transform,task_transform)])
+        custom_scale = any(self.appearance.values[k] != 1 for k in ('petScale','dialogScale','taskScale'))
+        if custom_scale:
+            # Reserve all pet artwork/decorations/child slots, but do not submit
+            # thousands of transparent pixels introduced by transformed UI canvases.
+            bounds = [pet_transform.rect((250,330,570,640))]
+            bounds.extend(t.rect(layer.getbbox()) for layer,t in layers if layer.getbbox())
+            extent = union(bounds)
+            extent = (math.floor((extent[0]-4)/4)*4, math.floor((extent[1]-4)/4)*4,
+                      math.ceil((extent[2]+4)/4)*4, math.ceil((extent[3]+4)/4)*4)
+        offset = (-extent[0],-extent[1])
+        if offset != self.canvas_offset and self.hwnd:
+            delta = tuple(round(a*self.scale)-round(b*self.scale) for a,b in zip(self.canvas_offset,offset))
+            self.pending_origin_delta = tuple(a+b for a,b in zip(self.pending_origin_delta,delta))
+        self.canvas_offset = offset
+        self.canvas_size = (extent[2]-extent[0],extent[3]-extent[1])
+        self.render_layers = layers
+        if native and custom_scale:
+            self.last_canvas = None
+            return
+        canvas = Image.new('RGBA',(extent[2]-extent[0],extent[3]-extent[1]))
+        for layer, transform in layers:
+            transform.paste(canvas, layer, offset)
+        self.last_canvas = canvas
+        return canvas
+
+    def _composite_slot_children(self, canvas, children, now):
         self.child_rects = {}
         for i,node in enumerate(children[:3]):
             target = SLOTS[i]
@@ -530,12 +620,9 @@ class WindowsPet(win.PigPet):
                 self.child_rects[node.id] = tuple(bounds[j]+origin[j%2] for j in range(4))
         if len(children)>3:
             ImageDraw.Draw(canvas).text((540,570),'+'+str(len(children)-3),font=win.load_ui_font(16,True),fill=(96,84,88,255))
-        pet_transform, dialog_transform, task_transform = transforms(self.appearance)
-        self.pet_rect = pet_transform.rect(canvas.getbbox() or (334,436,486,570))
-        self.child_rects = {actor: pet_transform.rect(rect) for actor,rect in self.child_rects.items()}
-        if self.update_notice and not self.permission_request:
-            self.update_notice.draw_decoration(canvas, self.reduced_motion)
-        layers = [(canvas, pet_transform)]
+
+    def _overlay_layers(self, dialog_transform, task_transform, now):
+        layers = []
         self.preview_dialog_rect = self.preview_task_rect = None
         if self.selector_visible or self.preview_task:
             layer = Image.new('RGBA',(640,640))
@@ -554,9 +641,21 @@ class WindowsPet(win.PigPet):
             self._cancel_selector_dismiss()
         self.update_bounds, self.update_buttons = None, {}
         if self.permission_request or self.preview_dialog:
-            layer = Image.new('RGBA',(640,640))
             preview = self.preview_dialog and not self.permission_request
-            self._composite_permission_bubble(layer, preview=preview)
+            # Cache just the painted page. The active request and confirmation
+            # gates are revalidated independently, even on a bitmap cache hit.
+            def page_key():
+                return (preview, self.permission_request_id,
+                        None if preview else self.permission_request.get('summary'),
+                        self.permission_page, self.permission_request_id in self.permission_viewed,
+                        tuple(self.appearance.values.items()))
+            if not self.permission_cache or self.permission_cache[0] != page_key():
+                layer = Image.new('RGBA',(640,640))
+                self._composite_permission_bubble(layer, preview=preview)
+                self.permission_cache = (page_key(), layer, self.permission_bubble_rect,
+                                         self.permission_buttons.copy())
+            else:
+                _, layer, self.permission_bubble_rect, self.permission_buttons = self.permission_cache
             self.permission_bubble_rect = dialog_transform.rect(self.permission_bubble_rect)
             self.permission_buttons = {k: dialog_transform.rect(v) for k,v in self.permission_buttons.items()}
             if preview:
@@ -565,7 +664,7 @@ class WindowsPet(win.PigPet):
             layers.append((layer, dialog_transform))
         elif self.update_notice:
             notice = self.update_notice
-            cache_key = (id(notice), notice.phase, notice.error, notice.progress,
+            cache_key = (notice.release, notice.phase, notice.error, notice.progress,
                          tuple(self.appearance.values.items()),
                          int(now*10) if notice.phase in {'downloading','verifying','ready','installing'} else 0)
             if cache_key != self.dialog_cache_key:
@@ -576,33 +675,7 @@ class WindowsPet(win.PigPet):
             self.update_bounds = dialog_transform.rect(self.update_notice.rect)
             self.update_buttons = {k: dialog_transform.rect(v) for k,v in self.update_notice.buttons.items()}
             layers.append((layer, dialog_transform))
-        # Stable canvas for a given appearance, independent of frame or hover.
-        # Coordinates remain in world units; only this final canvas has an offset.
-        extent = union([(0,0,640,640)] + [t.rect((0,0,640,640)) for t in (pet_transform,dialog_transform,task_transform)])
-        custom_scale = any(self.appearance.values[k] != 1 for k in ('petScale','dialogScale','taskScale'))
-        if custom_scale:
-            # Reserve all pet artwork/decorations/child slots, but do not submit
-            # thousands of transparent pixels introduced by transformed UI canvases.
-            bounds = [pet_transform.rect((250,330,570,640))]
-            bounds.extend(t.rect(layer.getbbox()) for layer,t in layers if layer.getbbox())
-            extent = union(bounds)
-            extent = (math.floor((extent[0]-4)/4)*4, math.floor((extent[1]-4)/4)*4,
-                      math.ceil((extent[2]+4)/4)*4, math.ceil((extent[3]+4)/4)*4)
-        offset = (-extent[0],-extent[1])
-        if offset != self.canvas_offset and self.hwnd:
-            delta = tuple(round(a*self.scale)-round(b*self.scale) for a,b in zip(self.canvas_offset,offset))
-            self.pending_origin_delta = tuple(a+b for a,b in zip(self.pending_origin_delta,delta))
-        self.canvas_offset = offset
-        self.canvas_size = (extent[2]-extent[0],extent[3]-extent[1])
-        self.render_layers = layers
-        if native and custom_scale:
-            self.last_canvas = None
-            return
-        canvas = Image.new('RGBA',(extent[2]-extent[0],extent[3]-extent[1]))
-        for layer, transform in layers:
-            transform.paste(canvas, layer, offset)
-        self.last_canvas = canvas
-        return canvas
+        return layers
 
     @lru_cache(maxsize=128)
     def _child_sprite(self, key, index):
@@ -614,6 +687,10 @@ class WindowsPet(win.PigPet):
     def _render_current(self):
         if self.hwnd is None:
             return
+        if self.motion or self.art.dressed:
+            self._scene_render()
+            return
+        self._last_scene = self._last_scene_key = None
         self.compose(self.current_key,self.frame_index,native=True)
         # Convert only the final DPI-sized image. The old path converted the
         # 640px canvas and then discarded those bytes at non-100% DPI.
@@ -696,7 +773,11 @@ class WindowsPet(win.PigPet):
         return tuple(v+origin[i%2] for i,v in enumerate(local_bounds))
 
     def _cursor_window_position(self):
-        point = super()._cursor_window_position()
+        if self._input_pixel is not None:
+            rect = self._window_rect(self.hwnd)
+            point = tuple(a-b for a,b in zip(self._input_pixel, rect)) if rect else None
+        else:
+            point = super()._cursor_window_position()
         return (round(point[0]/self.scale-self.canvas_offset[0]),round(point[1]/self.scale-self.canvas_offset[1])) if point else None
 
     def _composite_selector(self,canvas,preview=False):
@@ -819,6 +900,8 @@ class WindowsPet(win.PigPet):
             self.selector_visible = False
             self._cancel_selector_dismiss()
             return
+        if self._menu_open:
+            return
         point = self._cursor_window_position()
         if point and self.edge_placement is None and not self.dragging:
             hit = self._point_in_rect(point,self._logical_pet_bounds()) or self._point_in_rect(point,self.selector_rect if self.selector_visible else None)
@@ -828,6 +911,8 @@ class WindowsPet(win.PigPet):
                 corridor = (min(body[0],self.selector_rect[0]),self.selector_rect[3]-4,max(body[2],self.selector_rect[2]),body[1]+12)
                 hit = hit or self._point_in_rect(point,corridor)
             if hit:
+                if not self.selector_visible and self.observer.enabled and not self.is_preview:
+                    self.startup_menu.refresh(self.hwnd)
                 self.selector_visible,self.selector_last_hover = True,time.monotonic()
             elif time.monotonic()-self.selector_last_hover >= .4:
                 self.selector_visible = False
@@ -877,14 +962,25 @@ class WindowsPet(win.PigPet):
             draw.text(((button[0]+button[2])/2,(button[1]+button[3])/2),{'allow':'允许一次','deny':'拒绝'}[action],font=win.load_ui_font(13),anchor='mm',fill=self.appearance.color('buttonTextColor',(255,255,255,255) if action=='allow' and not disabled else (82,76,76,255)))
 
     def _write_permission_decision(self,decision):
+        # A request can expire, be replaced or be answered in another UI
+        # between button-down and button-up. Never redirect the old gesture.
+        pressed, previous = self.permission_request_id, self.permission_request
+        if not pressed:
+            return
+        self._sync_family_permission()
+        if self.permission_request_id != pressed or previous != self.permission_request:
+            return
         if decision == 'allow' and self.permission_request_id not in self.permission_viewed:
             return
         if decision in {'allow','deny'} and self.permission_request_id:
             atomic_json(self._permission_response_path(self.permission_request_id),{'request_id':self.permission_request_id,'decision':decision,'updated_at':win.utc_timestamp(),'source':'pig-pet','message':'用户从 GooglePiggy 拒绝本次请求。' if decision=='deny' else ''})
+            self.permission_viewed.discard(self.permission_request_id)
             self.permission_request = None
             self.permission_request_id = ''
 
     def _logical_pet_bounds(self):
+        if self.scene_bounds and (self.motion or self.art.dressed):
+            return union([self.scene_bounds, *self.child_rects.values()])
         frame = self.animations[self.position[0]].frames[self.position[1]]
         rects = [transforms(self.appearance)[0].rect(frame.getbbox() or (334,436,486,570))]
         rects.extend(self.child_rects.values())
@@ -899,6 +995,8 @@ class WindowsPet(win.PigPet):
     def _current_content_local_bounds(self):
         # Always reserve three slots on reveal, including when no children exist yet.
         rects = [self._logical_pet_bounds(),transforms(self.appearance)[0].rect((266,505,554,620))]
+        if self.art.dressed and self.scene_bounds:
+            rects.append(self.pet_rect)
         if self.selector_rect and (self.selector_visible or self.preview_task):
             rects.append(self.selector_rect)
         if self.preview_dialog_rect:
@@ -1002,10 +1100,14 @@ class WindowsPet(win.PigPet):
                     self.focused_child = actor
                     self._sync_family_permission()
                     return
+        if self.motion:
+            self._start_grab('', self.hwnd, self._input_pixel or cursor(), self._double_down)
+            return
         self.drag_sleep_phase = self.leisure.phase
         self.drag_last_x = None
         self.drag_accum = 0
         super()._handle_left_button_down()
+        self._sync_selection_grab()
         self.drag_can_play_flat = not self.store.work_tokens() and not self.permission_request
 
     def _handle_mouse_move(self,wparam):
@@ -1034,6 +1136,12 @@ class WindowsPet(win.PigPet):
         self._render_current()
 
     def _handle_left_button_up(self):
+        try:
+            self._dispatch_left_button_up()
+        finally:
+            self._sync_selection_grab()
+
+    def _dispatch_left_button_up(self):
         if self.update_down:
             action,self.update_down = self.update_down,None
             win.user32.ReleaseCapture()
@@ -1049,6 +1157,8 @@ class WindowsPet(win.PigPet):
                 self.store.select(actor)
                 self.focused_child = ''
                 node = self.store.nodes[actor]
+                if self.is_preview:
+                    return
                 if node:
                     try:
                         # ShellExecute reports failure if the URL handler is absent.
@@ -1059,6 +1169,9 @@ class WindowsPet(win.PigPet):
                         self.observer.opened.add(actor)
                     except OSError:
                         win.user32.MessageBoxW(self.hwnd,'无法打开 Codex 线程，请复制线程 ID：\n'+actor,'GooglePiggy',0)
+            return
+        if self.motion and self.mouse_down:
+            self._end_grab(self._input_pixel or cursor())
             return
         if self.mouse_down and not self.dragging and self.leisure.click(time.monotonic()):
             self.mouse_down=False
@@ -1071,27 +1184,58 @@ class WindowsPet(win.PigPet):
 
     def _show_menu(self,owner_hwnd=None):
         owner = owner_hwnd or self.hwnd or self.tail_hwnd
-        if not owner:
+        if not owner or self._menu_open or self._closing:
             return
         menu = win.user32.CreatePopupMenu()
-        for command,label in [(100,'状态互动（Codex）'),(101,'休息模式'),(180,'外观…'),(170,'正在检查更新…' if self.update_checker.checking else '检查更新…'),(150,win.autostart_menu_label()),(160,'Codex Hook 首次授权说明'),(199,'退出猪猪桌宠')]:
+        if not menu:
+            return
+        entries = [(100, '状态互动（Codex）'), (101, '休息模式'), (181, '换衣间…'),
+                   (182, '物理属性'), (180, '外观…')]
+        desired = None
+        if self.is_preview:
+            entries.append((183, '收起示例小猪' if self.demo_active else '体验三只小猪'))
+        else:
+            label, desired = self.startup_menu.item()
+            entries.extend([(170, '正在检查更新…' if self.update_checker.checking else '检查更新…'),
+                            (150, label), (160, 'Codex Hook 首次授权说明')])
+        entries.append((199, '退出验收副本' if self.is_preview else '退出猪猪桌宠'))
+        for command, label in entries:
             flags = win.MF_STRING | (1 if command==101 and self.store.work_tokens() else 0)
+            if command == 150 and self.startup_menu.busy == 'write':
+                flags |= 1
+            if command == 182 and self.physics_settings.enabled:
+                flags |= win.MF_CHECKED
             win.user32.AppendMenuW(menu,flags,command,label)
         cursor = win.POINT()
         win.user32.GetCursorPos(ctypes.byref(cursor))
-        win.user32.SetForegroundWindow(owner)
-        command = win.user32.TrackPopupMenu(menu,win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,cursor.x,cursor.y,0,owner,None)
-        win.user32.DestroyMenu(menu)
+        self._menu_open = True
+        self.pending_click = None
+        try:
+            if self.motion:
+                self.motion.set_menu_open(True, time.monotonic())
+            win.user32.SetForegroundWindow(owner)
+            command = win.user32.TrackPopupMenu(menu,win.TPM_RETURNCMD|win.TPM_NONOTIFY|win.TPM_RIGHTBUTTON,cursor.x,cursor.y,0,owner,None)
+        finally:
+            win.user32.DestroyMenu(menu)
+            self._menu_open = False
+            if self.motion:
+                self.motion.set_menu_open(False, time.monotonic())
+        if self._closing:
+            return
         if command == 199:
             win.user32.DestroyWindow(self.hwnd)
             return
         if command == 101 and not self.store.work_tokens():
             self.transient_key=None
             self.leisure.enter(time.monotonic())
-        elif command == 150:
-            win.toggle_autostart_from_menu(self.app_dir,owner)
+        elif command == 150 and not self.is_preview:
+            self.startup_menu.select(self.hwnd, desired)
         elif command == 180:
             self._show_appearance()
+        elif command in (181, 182):
+            self.panels.show('wardrobe' if command == 181 else 'physics', self)
+        elif command == 183 and self.is_preview:
+            self._toggle_demo()
         elif command == 160:
             win.user32.MessageBoxW(owner,'首次安装后，请在 Codex /hooks 中审核并信任 GooglePiggy 的 Hook。桌宠不会修改信任数据库。\n权限请求只响应当前请求的允许／拒绝。','GooglePiggy',0)
         elif command == 170:
@@ -1101,7 +1245,32 @@ class WindowsPet(win.PigPet):
                 self.update_checker.check(manual=True)
         elif command == 100:
             self.mode='responsive'
+        if not self.is_preview and self.observer.enabled:
+            self.startup_menu.refresh(self.hwnd)
         self._restore_after_menu_dismissal()
+
+    def _toggle_demo(self):
+        # Only the marked local copy can inject this in-memory family.
+        # No real task, Hook request or notification receipt is created.
+        if not self.is_preview:
+            return
+        self.demo_active = not self.demo_active
+        root = 'local-preview-family'
+        now = time.time()
+        if self.demo_active:
+            self.store.ingest(dict(session_id=root, event='UserPromptSubmit', turn_id=str(now),
+                                   thread_title='示例任务 · 三只小猪'), now)
+            for i in range(3):
+                self.store.ingest(dict(session_id=root, agent_id=root+str(i), event='SubagentStart',
+                                       turn_id=str(now)), now)
+            self.store.select(root)
+        else:
+            for actor in [root] + [root+str(i) for i in range(3)]:
+                self.store.nodes.pop(actor, None)
+                self.clock.tracks.pop(actor, None)
+            self.store.select('')
+        self._poll_bridge(force=True)
+        self._resolve_visual()
 
     def _write_heartbeat(self,force=False):
         now = time.monotonic()
@@ -1120,6 +1289,7 @@ class WindowsPet(win.PigPet):
         p['appearance_window_open'] = bool(self.appearance_window and self.appearance_window.alive)
         p['update_visible'] = bool(self.update_notice and not self.permission_request)
         p['update_checking'] = self.update_checker.checking
+        self._feature_heartbeat(p)
         if os.environ.get('GOOGLEPIGGY_QA_WINDOW') == '1' and not self.observer.enabled:
             p['qa_commands'] = sorted(self.qa_commands)
             p['permission_request_id'] = self.permission_request_id
@@ -1143,18 +1313,6 @@ class WindowsPet(win.PigPet):
             pass
 
     def _wndproc(self,hwnd,message,wparam,lparam):
-        if hwnd == self.hwnd:
-            if message in (0x0204,0x0206): # WM_RBUTTONDOWN / WM_RBUTTONDBLCLK
-                self._handle_right_button_down()
-                return 0
-            if message == win.WM_RBUTTONUP and self._handle_right_button_up():
-                return 0
-            if message == win.WM_MOUSEMOVE and self.selector_right_gesture:
-                if self._selector_dismiss_hit(self._cursor_window_position()) != self.selector_right_down:
-                    self._cancel_selector_dismiss()
-                return 0
-            if message in (0x001F,0x0215,0x0008,0x02E0): # cancel mode, lost capture/focus, DPI
-                self._cancel_selector_dismiss()
         if hwnd == self.hwnd and message == ANIMATION_MESSAGE:
             if self.animation_timer:
                 # Sample the fixed deadline rather than OS delivery jitter.
@@ -1171,7 +1329,38 @@ class WindowsPet(win.PigPet):
                 if self.animation_timer:
                     self.animation_timer.acknowledge()
             return 0
+        if hwnd in self.child_windows:
+            return self._child_message(hwnd, message, wparam, lparam)
+        if hwnd != self.hwnd and hwnd != self.tail_hwnd:
+            # CreateWindowExW can send messages before returning the new HWND.
+            return win.user32.DefWindowProcW(hwnd, message, wparam, lparam)
+        if hwnd == self.hwnd:
+            if self._feature_message(message, wparam, lparam):
+                return 0
+            if message == WM_NCHITTEST and (self.motion or self.art.dressed) and self._last_scene:
+                return 1 if self._scene_hit(screen_xy(lparam)) else -1
+            if self._physics_message(hwnd, message, wparam, lparam):
+                return 0
+            if message in (0x0204,0x0206): # WM_RBUTTONDOWN / WM_RBUTTONDBLCLK
+                self._handle_right_button_down()
+                return 0
+            if message == win.WM_RBUTTONUP and self._handle_right_button_up():
+                return 0
+            if message == win.WM_MOUSEMOVE and self.selector_right_gesture:
+                if self._selector_dismiss_hit(self._cursor_window_position()) != self.selector_right_down:
+                    self._cancel_selector_dismiss()
+                return 0
+            if message in (0x001F,0x0215,0x0008,0x02E0): # cancel mode, lost capture/focus, DPI
+                self._cancel_selector_dismiss()
+                if message in (0x001F, 0x0008) or (message == 0x0215 and
+                        (self.mouse_down or self.selector_down or self.update_down or self.permission_bubble_down)):
+                    self._cancel_all_grabs()
         if hwnd == self.hwnd and message == win.WM_DESTROY:
+            self._closing = True
+            self._cancel_all_grabs()
+            self._close_children()
+            self.art.close()
+            self.panels.close()
             if self.appearance_dirty:
                 self.appearance.save()
             if self.appearance_window:
@@ -1184,6 +1373,10 @@ class WindowsPet(win.PigPet):
             self._cancel_selector_dismiss()
             delta = ctypes.c_short((wparam>>16)&0xffff).value
             point = self._cursor_window_position()
+            if self.motion and lparam:
+                rect = self._window_rect(hwnd)
+                point = tuple((a-b)/self.scale-o for a,b,o in
+                              zip(screen_xy(lparam), rect, self.canvas_offset)) if rect else point
             if self.permission_request and point and self._point_in_rect(point,self.permission_bubble_rect):
                 self.permission_page=max(0,self.permission_page+(-3 if delta>0 else 3))
             elif self.selector_visible:
@@ -1192,6 +1385,8 @@ class WindowsPet(win.PigPet):
         return super()._wndproc(hwnd,message,wparam,lparam)
 
     def _fit_update_notice(self):
+        if getattr(self, 'motion', None):
+            return  # The physics path fits only the independent dialog layer.
         if not self.hwnd or self.dragging or self.edge_transition or self.hidden_family:
             return
         if self.edge_placement:
@@ -1224,7 +1419,7 @@ class WindowsPet(win.PigPet):
         if not self.update_startup_done:
             self.update_startup_done = True
             # Isolated test instances never contact GitHub or real account data.
-            if self.observer.enabled:
+            if self.observer.enabled and os.environ.get('GOOGLEPIGGY_QA_WINDOW') != '1':
                 self.update_checker.check()
             enabled = win.wintypes.BOOL(True)
             if win.user32.SystemParametersInfoW(0x1042,0,ctypes.byref(enabled),0):
@@ -1247,7 +1442,7 @@ class WindowsPet(win.PigPet):
             elif phase == 'error': self.update_notice.error = value
             elif phase == 'cancelled':
                 self.update_notice.phase,self.update_notice.progress = 'available',None
-        if self.update_package and not self.dragging and not self.mouse_down and not self.permission_actors:
+        if self.update_package and not self.dragging and not self.mouse_down and not self.physics_grab_id and not self.permission_actors:
             package,self.update_package = self.update_package,None
             self.update_notice.phase = 'installing'
             self.update_helper_started = time.monotonic()
@@ -1276,7 +1471,7 @@ class WindowsPet(win.PigPet):
                 atomic_json(self.update_helper_job.with_name('abort.json'),{'abort':True})
                 self.update_notice.phase,self.update_notice.error = 'error','等待安装超时，请重试'
                 self.update_helper_job = None
-            elif self.update_helper_job.with_name('helper-ready.json').exists() and not self.dragging and not self.mouse_down and not self.permission_actors:
+            elif self.update_helper_job.with_name('helper-ready.json').exists() and not self.dragging and not self.mouse_down and not self.physics_grab_id and not self.permission_actors:
                 win.user32.DestroyWindow(self.hwnd)
                 return
         if self.update_notice and not self.permission_request:

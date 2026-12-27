@@ -1,0 +1,342 @@
+[
+  {
+    "fit" : {
+      "angle" : 0,
+      "width" : 88,
+      "x" : 0,
+      "y" : 0
+    },
+    "id" : "cream-beanie",
+    "name" : "奶油毛绒帽",
+    "original" : "macos-resources/wardrobe/cream-beanie.svg",
+    "png" : "wardrobe-png/cream-beanie.png",
+    "size" : [
+      224,
+      158
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 0,
+      "width" : 88,
+      "x" : 0,
+      "y" : 0
+    },
+    "id" : "indigo-cap",
+    "name" : "靛蓝鸭舌帽",
+    "original" : "macos-resources/wardrobe/indigo-cap.svg",
+    "png" : "wardrobe-png/indigo-cap.png",
+    "size" : [
+      228,
+      153
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 3,
+      "width" : 88,
+      "x" : 0,
+      "y" : -5
+    },
+    "id" : "berry-beret",
+    "name" : "山莓贝雷帽",
+    "original" : "macos-resources/wardrobe/collection/berry-beret.png",
+    "png" : "macos-resources/wardrobe/collection/berry-beret.png",
+    "size" : [
+      768,
+      378
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 4,
+      "width" : 108,
+      "x" : 0,
+      "y" : -5
+    },
+    "id" : "honey-boater",
+    "name" : "麦田草帽",
+    "original" : "macos-resources/wardrobe/collection/honey-boater.png",
+    "png" : "macos-resources/wardrobe/collection/honey-boater.png",
+    "size" : [
+      768,
+      276
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 2,
+      "width" : 105,
+      "x" : 0,
+      "y" : -9
+    },
+    "id" : "night-witch",
+    "name" : "暮星巫师帽",
+    "original" : "macos-resources/wardrobe/collection/night-witch.png",
+    "png" : "macos-resources/wardrobe/collection/night-witch.png",
+    "size" : [
+      768,
+      351
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 4,
+      "width" : 57,
+      "x" : 1,
+      "y" : -8
+    },
+    "id" : "amber-crown",
+    "name" : "琥珀小王冠",
+    "original" : "macos-resources/wardrobe/collection/amber-crown.png",
+    "png" : "macos-resources/wardrobe/collection/amber-crown.png",
+    "size" : [
+      768,
+      487
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 3,
+      "width" : 35,
+      "x" : 0,
+      "y" : -12
+    },
+    "id" : "tangerine",
+    "name" : "一颗小橘子",
+    "original" : "macos-resources/wardrobe/collection/tangerine.png",
+    "png" : "macos-resources/wardrobe/collection/tangerine.png",
+    "size" : [
+      660,
+      768
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 2,
+      "width" : 89,
+      "x" : 3,
+      "y" : -9
+    },
+    "id" : "tide-sailor",
+    "name" : "潮汐水手帽",
+    "original" : "macos-resources/wardrobe/collection/tide-sailor.png",
+    "png" : "macos-resources/wardrobe/collection/tide-sailor.png",
+    "size" : [
+      768,
+      448
+    ],
+    "slot" : "head"
+  },
+  {
+    "fit" : {
+      "angle" : 0,
+      "width" : 92,
+      "x" : 0,
+      "y" : 0
+    },
+    "id" : "black-frames",
+    "name" : "墨黑方框眼镜",
+    "original" : "macos-resources/wardrobe/black-frames.svg",
+    "png" : "wardrobe-png/black-frames.png",
+    "size" : [
+      232,
+      80
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 9,
+      "width" : 73,
+      "x" : -8,
+      "y" : 0
+    },
+    "id" : "brass-round",
+    "name" : "蜂蜜圆框",
+    "original" : "macos-resources/wardrobe/collection/brass-round.png",
+    "png" : "macos-resources/wardrobe/collection/brass-round.png",
+    "size" : [
+      768,
+      300
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 9,
+      "width" : 76,
+      "x" : -8,
+      "y" : 0
+    },
+    "id" : "cherry-hearts",
+    "name" : "樱桃爱心镜",
+    "original" : "macos-resources/wardrobe/collection/cherry-hearts.png",
+    "png" : "macos-resources/wardrobe/collection/cherry-hearts.png",
+    "size" : [
+      768,
+      314
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 9,
+      "width" : 77,
+      "x" : -8,
+      "y" : 0
+    },
+    "id" : "sea-goggles",
+    "name" : "海盐泳镜",
+    "original" : "macos-resources/wardrobe/collection/sea-goggles.png",
+    "png" : "macos-resources/wardrobe/collection/sea-goggles.png",
+    "size" : [
+      768,
+      216
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 9,
+      "width" : 81,
+      "x" : -8,
+      "y" : 0
+    },
+    "id" : "mint-cat",
+    "name" : "薄荷猫眼框",
+    "original" : "macos-resources/wardrobe/collection/mint-cat.png",
+    "png" : "macos-resources/wardrobe/collection/mint-cat.png",
+    "size" : [
+      768,
+      221
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 0,
+      "width" : 36,
+      "x" : 15,
+      "y" : 8
+    },
+    "id" : "caramel-monocle",
+    "name" : "茶金单片镜",
+    "original" : "macos-resources/wardrobe/collection/caramel-monocle.png",
+    "png" : "macos-resources/wardrobe/collection/caramel-monocle.png",
+    "size" : [
+      751,
+      768
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : 9,
+      "width" : 79,
+      "x" : -8,
+      "y" : 0
+    },
+    "id" : "plum-shades",
+    "name" : "黑莓墨镜",
+    "original" : "macos-resources/wardrobe/collection/plum-shades.png",
+    "png" : "macos-resources/wardrobe/collection/plum-shades.png",
+    "size" : [
+      768,
+      240
+    ],
+    "slot" : "face"
+  },
+  {
+    "fit" : {
+      "angle" : -42,
+      "width" : 55.539267015706805,
+      "x" : 0,
+      "y" : 0
+    },
+    "id" : "back-longsword",
+    "name" : "松绿鞘长剑",
+    "original" : "macos-resources/wardrobe/back-longsword.svg",
+    "png" : "wardrobe-png/back-longsword.png",
+    "size" : [
+      104,
+      382
+    ],
+    "slot" : "back"
+  },
+  {
+    "fit" : {
+      "angle" : 10,
+      "width" : 66,
+      "x" : -4,
+      "y" : -48
+    },
+    "id" : "carp-banner",
+    "name" : "鲤鱼风旗",
+    "original" : "macos-resources/wardrobe/collection/carp-banner.png",
+    "png" : "macos-resources/wardrobe/collection/carp-banner.png",
+    "size" : [
+      436,
+      768
+    ],
+    "slot" : "back"
+  },
+  {
+    "fit" : {
+      "angle" : -35,
+      "width" : 52,
+      "x" : 0,
+      "y" : -22
+    },
+    "id" : "honey-uke",
+    "name" : "蜂蜜尤克里里",
+    "original" : "macos-resources/wardrobe/collection/honey-uke.png",
+    "png" : "macos-resources/wardrobe/collection/honey-uke.png",
+    "size" : [
+      274,
+      768
+    ],
+    "slot" : "back"
+  },
+  {
+    "fit" : {
+      "angle" : 26,
+      "width" : 72,
+      "x" : -10,
+      "y" : -34
+    },
+    "id" : "daisy-bunch",
+    "name" : "白雏菊花束",
+    "original" : "macos-resources/wardrobe/collection/daisy-bunch.png",
+    "png" : "macos-resources/wardrobe/collection/daisy-bunch.png",
+    "size" : [
+      476,
+      768
+    ],
+    "slot" : "back"
+  },
+  {
+    "fit" : {
+      "angle" : 26,
+      "width" : 60,
+      "x" : -13,
+      "y" : -26
+    },
+    "id" : "star-wand",
+    "name" : "流星魔杖",
+    "original" : "macos-resources/wardrobe/collection/star-wand.png",
+    "png" : "macos-resources/wardrobe/collection/star-wand.png",
+    "size" : [
+      299,
+      768
+    ],
+    "slot" : "back"
+  }
+]

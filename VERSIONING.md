@@ -65,3 +65,7 @@ Windows 平台补丁版本 `v0.5.10-windows`，构建 `20261112.1-event-discover
 ## Windows 0.5.11 任务通知
 
 正式标签 `v0.5.11-windows`，构建 `20261118.2-completed-family-candidate`。同步 macOS 0.5.8 的任务标题对齐和单条右键已读。修复父任务结束且已读后，条目被中断子任务保留的问题。
+
+## Windows 1.0.0 换衣间与物理属性
+
+正式标签 `v1.0.0-windows`，构建 `20261227.8-night-physics-release`。本次大版本与 macOS 1.0.0 同号。两端各自使用独立标签、安装包和更新通道。Windows 0.5.11 和本机 0.6.0 构建均可升级到 1.0.0。

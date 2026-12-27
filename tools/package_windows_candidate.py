@@ -28,7 +28,15 @@ OVERLAY=[
     'tools/test_state_runtime.py','tools/test_handoff_053.py','tools/test_hidden_053_runtime.py',
     'tools/package_app_icon.py','tools/test_windows_port.py','tools/test_windows_runtime.py',
     'tools/package_windows_candidate.py','tools/smoke_test.py',
+    'desktop_art.py','panel_host.py','pet_motion.py','pet_preferences.py','physics_panel.py','window_raster.py',
+    'pig_physics.py','pig_wardrobe.py','wardrobe_controls.py','wardrobe_import.py',
+    'wardrobe_panel.py','wardrobe_preview.py','wardrobe_render.py','windows_motion.py','windows_scene.py',
+    'tests/windows_060/test_motion.py','tests/windows_060/test_wardrobe.py','tests/windows_060/test_startup_menu.py',
+    'assets/macos-resources/physics-shapes.json',
 ]
+for group in ('night', 'wardrobe-png', 'source-rgba/animations/flat', 'macos-resources/wardrobe'):
+    OVERLAY.extend(p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'assets'/group).rglob('*'))
+                   if p.is_file() and p.suffix in {'.png', '.webp', '.svg', '.json'})
 
 
 def zip_directory(directory,target):
@@ -44,7 +52,7 @@ def zip_directory(directory,target):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--baseline-source',required=True,type=Path)
-    parser.add_argument('--source-commit',default='a5d5304df4c725e6352e911f6c6d41a5bb0e8076')
+    parser.add_argument('--source-commit',default='2f8e6a25c22c73332fd945fe844e43b7053d99c4')
     parser.add_argument('--version',default=WINDOWS_VERSION)
     parser.add_argument('--published',action='store_true')
     parser.add_argument('--portable-dir',type=Path,default=ROOT/'dist/GifPigDesktopPet')
@@ -55,6 +63,8 @@ def main():
         parser.error('--version must be a three-part numeric version')
     if len(args.source_commit) != 40 or any(c not in '0123456789abcdef' for c in args.source_commit):
         parser.error('--source-commit must be the published source commit SHA')
+    if version != WINDOWS_VERSION:
+        parser.error('--version must match the Windows app version')
     output=ROOT/('releases/windows-'+version)
     output.mkdir(parents=True,exist_ok=True)
     sha=args.source_commit

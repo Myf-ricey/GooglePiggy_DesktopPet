@@ -1,5 +1,6 @@
 """Isolated frozen EXE update, rollback and notice acceptance on Windows."""
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,16 @@ def main():
     status=state/'codex-status.json'; heartbeat=state/'pig-heartbeat.json'
     appearance={'petScale':1.25,'dialogScale':.8,'taskGap':42,'dialogColor':'#fedcba'}
     atomic_json(state/'appearance.json',appearance)
+    from pet_preferences import Library, PhysicsSettings
+    from pig_wardrobe import Outfit, Edit
+    closet = Library(candidate/'assets', state)
+    hat = closet.import_file(candidate/'assets/wardrobe-png/cream-beanie.png', 'head')
+    closet.apply(Outfit({'head':hat}, {hat:Edit(26,-13,1.35,24)}))
+    PhysicsSettings(auto_right=True, wait=37, variation=8).save(state)
+    def preferences():
+        paths = [state/'appearance.json', state/'physics.json', closet.path, closet.images/(hat+'.png')]
+        return {str(p.relative_to(state)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+    original_preferences = preferences()
     make_manifest(target,old_version)
     (target/'user-settings.json').write_text('preserve user settings',encoding='utf-8')
     # Isolation is passed to restarted processes by the real helper.
@@ -81,6 +92,8 @@ def main():
         assert process.wait(timeout=5)==0
         assert read(state/'appearance.json')==appearance
         assert h['appearance']['petScale']==1.25
+        assert h['wardrobe'].get('head') == hat
+        assert preferences() == original_preferences
         assert (Path(result['backup'])/'pig_pet.exe').exists()
         assert (target/'user-settings.json').read_text(encoding='utf-8')=='preserve user settings'
         assert read(state/'appearance.json')==appearance
@@ -99,9 +112,12 @@ def main():
         assert (target/'user-settings.json').read_text(encoding='utf-8')=='preserve user settings'
         assert read(state/'appearance.json')==appearance
         passed.append('Real restart failure restores previous EXE and relaunches it')
+        assert preferences() == original_preferences
+        assert h['wardrobe'].get('head') == hat
+        passed.append('Appearance, physics, wardrobe library and imported PNG hashes unchanged on upgrade and rollback')
         command('exit')
         time.sleep(1)
-        atomic_json(ROOT/'qa/windows-update-runtime.json',dict(passed=True,pass_items=passed,state_dir=str(state),root=str(root)))
+        atomic_json(ROOT/'qa/windows-update-runtime.json',dict(passed=True,pass_items=passed,state_dir=str(state),root=str(root),settings=original_preferences))
         print(json.dumps(dict(passed=True,pass_items=passed,state_dir=str(state)),ensure_ascii=False,indent=2))
     finally:
         # Only this test's known HWND/PID; never touches the real user's pet.

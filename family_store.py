@@ -40,6 +40,8 @@ class FamilyStore:
         self.nodes, self.seen = {}, set()
         self.selected = ''
         self.pending = None
+        self.grab_active = False
+        self.grab_candidates = {}
         self.receipts_path = Path(receipts_path) if receipts_path else None
         self.dismissed_results = {}
         if self.receipts_path:
@@ -140,7 +142,9 @@ class FamilyStore:
             node.result_completed_at = None
             if not node.parent:
                 self.pending = actor
-        if not self.selected:
+                if self.grab_active:
+                    self.grab_candidates[actor] = now
+        if not self.selected and not self.grab_active:
             self.selected = node.parent or actor
         return True
 
@@ -159,9 +163,27 @@ class FamilyStore:
     def working(self, node, now):
         return node.status != 'interrupted' and (node.active or any(c.active and c.status != 'interrupted' for c in self.children(node.id,now)))
 
+    def set_grab_active(self, held, now):
+        """Defer only automatic selection. The observer keeps ingesting events."""
+        if self.grab_active == held:
+            return
+        self.grab_active = held
+        if held:
+            if self.pending in self.nodes:
+                self.grab_candidates[self.pending] = self.nodes[self.pending].last_event
+        else:
+            self.reconcile(now)
+
     def reconcile(self, now):
+        if self.grab_active:
+            return
         roots = self.roots(now)
         running = [n for n in roots if self.working(n,now)]
+        if self.grab_candidates:
+            eligible = {n.id for n in running}
+            self.pending = max((actor for actor in self.grab_candidates if actor in eligible),
+                               key=lambda actor: (self.grab_candidates[actor], actor == self.pending), default=None)
+            self.grab_candidates.clear()
         if self.pending and any(n.id == self.pending for n in running):
             self.selected = self.pending
         elif not any(n.id == self.selected for n in running):
@@ -177,6 +199,7 @@ class FamilyStore:
         self.pending = None
 
     def select(self, actor):
+        self.grab_candidates.clear()
         self.selected, self.pending = actor, None
 
     def work_tokens(self):

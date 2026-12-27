@@ -9,8 +9,10 @@ import hashlib
 import json
 import math
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import winreg
@@ -448,6 +450,73 @@ def toggle_autostart_from_menu(app_dir, owner):
         set_autostart(not is_autostart_enabled(), app_dir)
     except OSError as error:
         user32.MessageBoxW(owner, str(error), '自启动设置未完成', 0x10)
+
+
+AUTOSTART_RESULT = 0x8000 + 76
+
+
+class StartupMenu:
+    """Only the window thread owns menu state. Never wait for PowerShell in a click."""
+    def __init__(self, app_dir, state_dir):
+        self.app_dir = app_dir
+        status = read_json_file(state_dir / 'autostart-status.json') or {}
+        enabled = status.get('enabled')
+        self.enabled = enabled if isinstance(enabled, bool) else None
+        self.checked = time.monotonic() if self.enabled is not None else -float('inf')
+        self.busy = None
+        self.generation = 0
+        self.results = queue.SimpleQueue()
+
+    def item(self):
+        if self.busy == 'write':
+            return '正在更新开机自启动…', None
+        if self.enabled is None:
+            return '自启动状态未确认（点击重试）', None
+        return ('关闭开机自启动' if self.enabled else '开启开机自启动'), not self.enabled
+
+    def refresh(self, hwnd):
+        if self.busy is None and time.monotonic() - self.checked >= 15:
+            self._start(hwnd, None, False)
+
+    def select(self, hwnd, desired):
+        if self.busy != 'write':
+            # Apply the choice actually shown, even if a background refresh
+            # finished while the user was reading the menu. Unknown = retry.
+            self._start(hwnd, desired, True)
+
+    def _start(self, hwnd, desired, explicit):
+        self.generation += 1
+        token = self.generation
+        self.busy = 'write' if desired is not None else 'read'
+
+        def run():
+            try:
+                if desired is None:
+                    enabled = is_autostart_enabled()
+                else:
+                    set_autostart(desired, self.app_dir)
+                    enabled = desired  # set_autostart has already verified the result.
+                result = (token, enabled, None)
+            except OSError as error:
+                result = (token, None, str(error) if explicit else None)
+            self.results.put(result)
+            user32.PostMessageW(wintypes.HWND(hwnd), AUTOSTART_RESULT, 0, 0)
+
+        threading.Thread(target=run, name='pig-startup-status', daemon=desired is None).start()
+
+    def receive(self, hwnd):
+        while True:
+            try:
+                token, enabled, error = self.results.get_nowait()
+            except queue.Empty:
+                return
+            if token != self.generation:
+                continue
+            self.busy = None
+            self.enabled = enabled
+            self.checked = time.monotonic()
+            if error:
+                user32.MessageBoxW(hwnd, error, '自启动设置未完成', 0x10)
 
 
 def acquire_single_instance() -> wintypes.HANDLE | None:
@@ -1604,6 +1673,7 @@ class PigPet:
         self.report_path = report_path
         self.app_dir = app_dir
         self.status_path = status_path
+        self.startup_menu = StartupMenu(app_dir, status_path.parent)
         self.mode = "responsive"
         self.frame_index = 0
         self.transient_key: str | None = None
@@ -1720,11 +1790,20 @@ class PigPet:
         user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work_area), 0)
         x = work_area.right - WINDOW_SIZE - 36
         y = work_area.bottom - WINDOW_SIZE - 36
+        acceptance = os.environ.get('GOOGLEPIGGY_ACCEPTANCE') == '1'
+        if acceptance:
+            # The user's normal instance stays at its existing location. Start
+            # only the marked test copy near the opposite side of the desk.
+            try:
+                dpi = (user32.GetDpiForSystem() or 96) / 96
+            except AttributeError:
+                dpi = 1
+            x = work_area.left + round((work_area.right-work_area.left)*.25 + 230*dpi) - WINDOW_SIZE
 
         self.hwnd = user32.CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | (0 if os.environ.get('GOOGLEPIGGY_QA_WINDOW') == '1' else WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE),
             CLASS_NAME,
-            APP_NAME,
+            '猪猪桌宠 · 本机验收' if acceptance else APP_NAME,
             WS_POPUP,
             x,
             y,
@@ -2797,7 +2876,7 @@ class PigPet:
             flags = MF_STRING | (MF_CHECKED if self.mode == mode else 0)
             user32.AppendMenuW(menu, flags, command, label)
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        autostart_label = autostart_menu_label()
+        autostart_label, desired = self.startup_menu.item()
         user32.AppendMenuW(menu, MF_STRING, 150, autostart_label)
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, 199, "退出猪猪桌宠")
@@ -2820,12 +2899,16 @@ class PigPet:
                 user32.DestroyWindow(self.hwnd)
             return
         elif command == 150:
-            toggle_autostart_from_menu(self.app_dir, owner)
+            self.startup_menu.select(self.hwnd, desired)
         elif 100 <= command <= 106:
             self._select_mode(entries[command - 100][2])
+        self.startup_menu.refresh(self.hwnd)
         self._restore_after_menu_dismissal()
 
     def _wndproc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
+        if hwnd == self.hwnd and message == AUTOSTART_RESULT:
+            self.startup_menu.receive(hwnd)
+            return 0
         if hwnd == self.tail_hwnd:
             if message == WM_LBUTTONUP:
                 self._begin_edge_reveal(play_reveal_animation=True)
@@ -3075,6 +3158,9 @@ def main() -> None:
     parser.add_argument("--update-recover", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--no-codex-observer", action="store_true", help="Isolated event replay without real Codex state")
     parser.add_argument("--qa-window", action="store_true", help="Expose a taskbar window for native GUI automation")
+    parser.add_argument("--local-panel", choices=('physics', 'wardrobe'), help=argparse.SUPPRESS)
+    parser.add_argument("--pet-window", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--pet-process", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--animation-profile", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--profile-seconds", type=float, default=24, help=argparse.SUPPRESS)
     parser.add_argument("--profile-clips", nargs='+', default=['idle','carrot','reading'], help=argparse.SUPPRESS)
@@ -3087,6 +3173,28 @@ def main() -> None:
     parser.add_argument("--enable-autostart", action="store_true")
     parser.add_argument("--disable-autostart", action="store_true")
     args = parser.parse_args()
+    app_dir = application_dir()
+    # A local acceptance copy must stay isolated even when the EXE is opened
+    # directly. A normal build has no marker and retains the production path.
+    if (app_dir / 'local-preview.flag').is_file():
+        os.environ['GOOGLEPIGGY_ACCEPTANCE'] = '1'
+        # Apply the same isolation to direct entry, old shortcuts and panels.
+        args.status_file = app_dir.parent / 'acceptance-state' / 'codex-status.json'
+        args.qa_window = True
+        args.no_codex_observer = True
+        if args.enable_autostart or args.disable_autostart or args.update_helper or args.update_recover:
+            parser.error('验收副本不执行安装、更新或系统自启动操作。')
+    if args.local_panel:
+        if not args.status_file:
+            parser.error('A panel must use its parent pet status file')
+        from panel_host import run_panel
+        try:
+            run_panel(args.local_panel, args.status_file.resolve().parent, app_dir / 'assets',
+                      args.pet_window, args.pet_process)
+        except Exception:
+            log_exception(args.status_file.parent / (args.local_panel + '-error.log'))
+            raise
+        return
     if args.update_helper:
         from windows_update import run_helper
         run_helper(args.update_helper)
@@ -3098,7 +3206,6 @@ def main() -> None:
     if args.qa_window:
         os.environ['GOOGLEPIGGY_QA_WINDOW'] = '1'
 
-    app_dir = application_dir()
     if args.animation_profile:
         if not args.qa_window or not args.status_file:
             parser.error('--animation-profile requires --qa-window and an isolated --status-file')

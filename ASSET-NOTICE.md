@@ -14,6 +14,9 @@ Artwork files include:
 - `assets/edge-tail`
 - `assets/macos-resources` (the original RGBA production frames shared by both platforms)
 - `assets/icons`
+- `assets/night` (studio lighting)
+- `assets/wardrobe-png` and `assets/macos-resources/wardrobe` (garments, anchors and previews)
+- `assets/source-rgba/animations/flat` (full-size roll frames)
 
 The MIT License applies to the software code. It does not automatically grant
 separate rights to reuse the character art outside this project.

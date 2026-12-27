@@ -53,6 +53,12 @@ class UpdateTests(unittest.TestCase):
         for bad in ('1','v1.2','1.2-beta','１.2','1..2','1.2.3.4.5'):
             with self.assertRaises(ValueError): u.version(bad)
 
+    def test_windows_major_upgrade(self):
+        releases = [row('1.0.0', tag_name='v1.0.0-macos'), row('1.0.0'), row('0.5.11')]
+        for installed in ('0.5.11', '0.6.0'):
+            self.assertEqual(u.check_releases(installed, lambda page: releases).version, '1.0.0')
+        self.assertIsNone(u.check_releases('1.0.0', lambda page: releases))
+
     def test_platform_assets_urls_notes(self):
         rows=[row(),row('8.0',draft=True),row('9.0',prerelease=True),row('10.0',assets=[]),
               row('11.0',tag_name='v11.0-macos'),row('12.0',html_url='https://evil.example/releases/tag/v12.0-windows')]

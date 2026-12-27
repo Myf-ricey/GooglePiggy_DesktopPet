@@ -37,6 +37,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'State audit validation failed.' }
     & $venvPython tools\test_windows_update.py
     if ($LASTEXITCODE -ne 0) { throw 'Windows updater validation failed.' }
+    & $venvPython -m unittest discover -s tests\windows_060 -v
+    if ($LASTEXITCODE -ne 0) { throw 'Physics and wardrobe validation failed.' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File hooks\codex-pig-hook.ps1 -SelfTest
     if ($LASTEXITCODE -ne 0) {
         throw 'Windows Codex hook self-test failed.'
@@ -52,9 +54,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Saved appearance cold-start validation failed.' }
 
     $releaseDir = Join-Path $projectDir 'dist\GifPigDesktopPet'
-    & $venvPython tools\prepare_windows_update.py $releaseDir --version 0.5.11
+    & $venvPython tools\prepare_windows_update.py $releaseDir --version 1.0.0
     if ($LASTEXITCODE -ne 0) { throw 'Update manifest generation failed.' }
-    $zipPath = Join-Path $projectDir 'dist\GooglePiggy-0.5.11-windows-x64.zip'
+    $zipPath = Join-Path $projectDir 'dist\GooglePiggy-1.0.0-windows-x64.zip'
     Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $releaseDir '*') -DestinationPath $zipPath
     Write-Host "Release: $releaseDir"

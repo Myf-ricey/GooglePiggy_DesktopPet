@@ -1,10 +1,10 @@
-# GooglePiggy Windows 0.5.11
+# GooglePiggy Windows 1.0.0
 
-支持 Windows 10/11 x64，便携版无需 Python。本次实机验收环境是 Windows 11 24H2、单屏、150% DPI。
+支持 Windows 10/11 x64，便携版无需 Python。本次实机验收环境是 Windows 11、单屏、150% DPI。
 
 ## 下载与安装
 
-从 [Windows 0.5.11 Release](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v0.5.11-windows) 下载 `GooglePiggy-0.5.11-windows-x64.zip`。完整解压到准备长期保留的文件夹，例如 `D:\Apps\GooglePiggy`。
+从 [Windows 1.0.0 Release](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/tag/v1.0.0-windows) 下载 `GooglePiggy-1.0.0-windows-x64.zip`。完整解压到准备长期保留的文件夹，例如 `D:\Apps\GooglePiggy`。
 
 首次双击 `pig_pet.exe` 会默认设置当前用户登录自启动；右键菜单可以关闭，以后启动、安装和更新保留该选择。开发／隔离测试不会设置自启动。在解压目录打开 PowerShell，运行安装器即可启用完整联动：
 
@@ -51,6 +51,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -NoAutosta
 
 任务列表过滤已识别的下一句建议、首页推荐、Claudian 标题生成和专用目录中的 Memory Writing Agent Phase 2。普通聊天和真实子代理保留；子代理归属父任务。缺少数据库与执行日志确认、且没有工具活动的启动记录，会在 45 秒后退出运行列表。程序同时读取 `.jsonl` 与 `.jsonl.zst` 生命周期记录，并对实际活动线程定向查找元数据，避免旧子任务残留；正常长任务不会因静默被统一超时结束。
 
+## 1.0.0 换衣间与物理属性
+
+右键猪猪选择「换衣间…」，可从头部、脸部和背部的 20 件配饰中选择搭配，也可以导入单帧 PNG 或静态 SVG。拖动物件调整位置，拖四角缩放，拖上方圆点旋转。按住 Alt 暂时关闭直角吸附。点「动作」预览 21 种动作，退出预览后可继续调整。点「应用」保存搭配，取消或关窗会放弃本次穿戴调整。已成功导入的素材仍会保留。
+
+右键选择「物理属性」并勾选「开启物理属性」。从偏离中心的位置抓住猪猪甩出，可以看到旋转、碰撞和回弹。停稳后双击翻正，或在高级参数中设置自动翻正的等待时间和随机波动。开启后，工作区四边均可碰撞。默认关闭时，左、右、上三边可以隐藏，点击尾巴可召回。
+
 ## 检查更新与一键安装
 
 每次启动后台检查一次 Windows 正式版本；右键“检查更新…”可手动检查。有新版时显示暖黄色灯泡和更新气泡，支持“稍后再说”“更新”、下载进度、取消下载和失败重试。权限气泡优先，拖动或处理权限时延后重启。
@@ -83,9 +89,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## 验收范围
 
-本轮测试与证据见 [0.5.11 验收](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/download/v0.5.11-windows/ACCEPTANCE.md)。本机为 Windows 11、150% DPI、单屏。100/125/200% DPI 与负坐标采用离线渲染／几何测试，其他物理显示器尚未实测。
+本轮测试与证据见 [1.0.0 验收](https://github.com/Myf-ricey/GooglePiggy_DesktopPet/releases/download/v1.0.0-windows/ACCEPTANCE.md)。本机为 Windows 11、150% DPI、单屏。100/125/200% DPI 与负坐标采用离线渲染／几何测试，其他物理显示器尚未实测。
 
-运行中拖到边缘隐藏时，家庭保持不变，直到主任务成功且子任务全部结束才弹出并完整庆祝；点击尾巴可提前唤出。更新提示不打断该隐藏状态。已有更新入口的 Windows 用户可以在右键菜单中检查并安装 0.5.11。
+运行中拖到边缘隐藏时，家庭保持不变，直到主任务成功且子任务全部结束才弹出并完整庆祝；点击尾巴可提前唤出。更新提示不打断该隐藏状态。已有更新入口的 Windows 用户可以在右键菜单中检查并安装 1.0.0。
 
 ## 0.5.6 外观更新
 
